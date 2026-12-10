@@ -5,6 +5,7 @@
 - **Admin > Notices to users** has two separate messages, each with its own **Show it** switch: one on the **login screen** (everyone sees it) and one **once logged in** (a blue bar at the top of every page). Handy for things like "We're testing: the app only works when Nick is dispatching."
 - The logged-in message can go to everyone or drivers only, and to chosen **regions** only. Drivers get it when they're running from a depot in that region today, depot staff when they look after one there. Dispatch and admins always see it.
 - The bar stays on every page while it's switched on (it can't be closed). Switching a message off keeps the text for next time.
+- Pages that are already open pick up a new, changed or switched-off message within 30 seconds, without a reload.
 - New `app_settings` table, created automatically.
 
 ## Admin made simpler

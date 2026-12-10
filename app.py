@@ -1896,6 +1896,7 @@ BASE_TEMPLATE = """
     .routing-summary { color:var(--muted); font-size:13px; }
     .admin-list-head { display:grid; grid-template-columns:minmax(180px, 2fr) minmax(120px, 1fr) minmax(100px, .8fr) auto; gap:12px; padding:0 14px 5px; color:var(--muted); font-size:12px; font-weight:900; text-transform:uppercase; letter-spacing:.04em; }
     /* ---- Notice to users ---- */
+    .app-notice[hidden] { display:none; }
     .app-notice { display:flex; gap:10px; align-items:flex-start; background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; border-radius:10px; padding:10px 12px; margin-bottom:14px; }
     .app-notice-icon { flex:none; width:22px; height:22px; border-radius:50%; background:var(--blue); color:#fff; font-weight:900; font-size:13px; display:flex; align-items:center; justify-content:center; font-family:Georgia, serif; }
     .app-notice-text { flex:1; white-space:pre-line; font-weight:600; line-height:1.4; }
@@ -2308,11 +2309,30 @@ BASE_TEMPLATE = """
         {% for message in messages %}<div class="flash">{{ message }}</div>{% endfor %}
       </div>
     {% endif %}
-    {% if app_notice %}
-      <div class="app-notice" id="app-notice" role="note">
+    {% if user %}
+      <div class="app-notice" id="app-notice" role="note" {% if not app_notice %}hidden{% endif %}>
         <span class="app-notice-icon" aria-hidden="true">i</span>
-        <div class="app-notice-text">{{ app_notice.text }}</div>
+        <div class="app-notice-text" id="app-notice-text">{{ app_notice.text if app_notice else '' }}</div>
       </div>
+      <script>
+        // Pick up a notice the admin turns on, changes or turns off, without a reload.
+        (function () {
+          const box = document.getElementById("app-notice");
+          const text = document.getElementById("app-notice-text");
+          async function check() {
+            if (document.hidden) return;
+            try {
+              const response = await fetch({{ url_for('current_notice')|tojson }}, {headers: {"X-Requested-With": "fetch", "Accept": "application/json"}});
+              if (!response.ok) return;
+              const data = await response.json();
+              if (data.text) { text.textContent = data.text; box.hidden = false; }
+              else box.hidden = true;
+            } catch (err) { /* offline: try again next time */ }
+          }
+          setInterval(check, 30000);
+          document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
+        })();
+      </script>
     {% endif %}
     <div class="install-banner" id="install-banner" hidden>
       <img src="{{ url_for('static', filename='icons/icon-192.png') }}" alt="">
@@ -6252,6 +6272,14 @@ def admin_dashboard():
         access_requests=pending_access_requests(),
         notice=get_notice(),
     )
+
+
+@app.route("/notice")
+@login_required
+def current_notice():
+    """Open pages check this every 30 seconds so a new notice shows without a reload."""
+    notice = app_notice_for(current_user())
+    return jsonify(text=notice["text"] if notice else None)
 
 
 @app.route("/admin/notice", methods=["POST"])

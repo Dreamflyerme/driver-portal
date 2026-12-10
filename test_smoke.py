@@ -1066,7 +1066,7 @@ class NoticeTest(PortalTestCase):
     def test_off_by_default(self):
         self.assertNotIn('class="login-notice"', self.login_page())
         self.assertIn("Notices to users", self.admin.get("/admin").get_data(as_text=True))
-        self.assertNotIn('class="app-notice"', self.driver_on("Kauri"))
+        self.assertIn('role="note" hidden', self.driver_on("Kauri"))
 
     def test_two_separate_messages(self):
         page = self.set_notice(login_on="on", app_on="on")
@@ -1083,12 +1083,24 @@ class NoticeTest(PortalTestCase):
     def test_each_switches_off_on_its_own_and_text_is_kept(self):
         self.set_notice(login_on="on")
         self.assertIn(self.LOGIN, self.login_page())
-        self.assertNotIn('class="app-notice"', self.driver_on("Kauri"))
+        self.assertIn('role="note" hidden', self.driver_on("Kauri"))
         self.set_notice(app_on="on")
         self.assertNotIn('class="login-notice"', self.login_page())
         self.assertIn(self.APP, self.driver_on("Kauri"))
         admin = self.admin.get("/admin").get_data(as_text=True)
         self.assertIn(self.LOGIN, admin)  # kept for next time
+
+    def test_open_pages_can_check_for_changes(self):
+        driver = self.client_for("demo_driver", "driver123")
+        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depots["Kauri"]["id"]})
+        self.assertIsNone(driver.get("/notice").get_json()["text"])
+        self.set_notice(app_on="on")
+        self.assertEqual(driver.get("/notice").get_json()["text"], self.APP)
+        self.set_notice(app_text="Changed message", app_on="on")
+        self.assertEqual(driver.get("/notice").get_json()["text"], "Changed message")
+        self.set_notice()
+        self.assertIsNone(driver.get("/notice").get_json()["text"])
+        self.assertNotEqual(portal.app.test_client().get("/notice").status_code, 200)
 
     def test_empty_message_stays_off(self):
         page = self.set_notice(login_on="on", login_text="  ")
@@ -1098,7 +1110,7 @@ class NoticeTest(PortalTestCase):
     def test_drivers_only(self):
         self.set_notice(app_on="on", audience="drivers")
         self.assertIn(self.APP, self.driver_on("Kauri"))
-        self.assertNotIn('class="app-notice"', self.dispatch_page())
+        self.assertIn('role="note" hidden', self.dispatch_page())
 
     def test_only_chosen_regions(self):
         clandeboye = self.depots["Clandeboye"]
@@ -1106,7 +1118,7 @@ class NoticeTest(PortalTestCase):
         page = self.set_notice(app_on="on", login_on="on", region=str(clandeboye["group_id"]))
         self.assertIn(f"in {clandeboye['group_name']}.", page)
         self.assertIn(self.APP, self.driver_on("Clandeboye"))
-        self.assertNotIn('class="app-notice"', self.driver_on(other["name"]))
+        self.assertIn('role="note" hidden', self.driver_on(other["name"]))
         self.assertIn(self.APP, self.dispatch_page())  # dispatch always sees it
         self.assertIn(self.LOGIN, self.login_page())  # login screen isn't region-based
 
