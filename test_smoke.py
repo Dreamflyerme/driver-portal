@@ -1,28 +1,64 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 
 import app as portal
 
+# Set TEST_DATABASE_URL to a throwaway Postgres database to run every test
+# against Postgres instead of SQLite. WARNING: the tests wipe that database.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
 
-class DriverPortalSmokeTest(unittest.TestCase):
+
+def reset_postgres(url):
+    import psycopg
+
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute("DROP SCHEMA public CASCADE")
+        conn.execute("CREATE SCHEMA public")
+
+
+class PortalTestCase(unittest.TestCase):
+    """Starts each test with a fresh, empty database (SQLite or Postgres)."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        if TEST_DATABASE_URL:
+            reset_postgres(TEST_DATABASE_URL)
         portal.app.config.update(
             TESTING=True,
             DATABASE_PATH=os.path.join(self.tmp.name, "test.sqlite3"),
+            DATABASE_URL=TEST_DATABASE_URL,
+            IMPORT_STARTER_DATA=False,
             SECRET_KEY="test-secret",
         )
+        portal.app.config.pop("_DB_READY_FOR", None)
         portal.init_db()
         self.client = portal.app.test_client()
 
     def tearDown(self):
         self.tmp.cleanup()
 
+
+class DriverPortalSmokeTest(PortalTestCase):
     def login(self, username, password):
         return self.client.post(
             "/login",
             data={"username": username, "password": password},
+            follow_redirects=True,
+        )
+
+    def first_login(self, username, temp_password, new_password="newpass456"):
+        """Log in with an admin-assigned temporary password and set a new one."""
+        response = self.login(username, temp_password)
+        self.assertIn(b"Set a new password", response.data)
+        return self.client.post(
+            "/account/password",
+            data={
+                "current_password": temp_password,
+                "new_password": new_password,
+                "confirm_password": new_password,
+            },
             follow_redirects=True,
         )
 
@@ -80,7 +116,7 @@ class DriverPortalSmokeTest(unittest.TestCase):
         )
         self.client.get("/logout")
 
-        response = self.login("driver1", "pass123")
+        response = self.first_login("driver1", "pass123")
         self.assertIn(b"Shift details", response.data)
         self.assertRegex(response.data.decode(), r"<option[^>]*>\s*Kauri\s*</option>")
         self.assertNotIn(b"Kauri \xc2\xb7", response.data)
@@ -135,7 +171,7 @@ class DriverPortalSmokeTest(unittest.TestCase):
         self.assertEqual(milk_request["note"], "Gate code is 1234")
         self.client.get("/logout")
 
-        self.login("dispatch1", "pass123")
+        self.first_login("dispatch1", "pass123")
         dispatch_page = self.client.get("/dispatch")
         dispatch_html = dispatch_page.data.decode()
         self.assertIn("<th>Supply No</th>", dispatch_html)
@@ -196,6 +232,66 @@ class DriverPortalSmokeTest(unittest.TestCase):
         )
         deleted = portal.query_one("SELECT id FROM driver_requests WHERE id = ?", (request_row["id"],))
         self.assertIsNone(deleted)
+
+
+class RestartPersistenceTest(PortalTestCase):
+    """Data must survive an app restart now that the database is permanent."""
+
+    def test_restart_keeps_admin_changes(self):
+        portal.execute("DELETE FROM users WHERE username = ?", ("demo_driver",))
+        portal.execute(
+            "UPDATE request_types SET button_color = ?, active = 0 WHERE label = ?",
+            ("#123456", "CIPs"),
+        )
+        portal.app.config.pop("_DB_READY_FOR", None)
+        portal.init_db()  # what happens on every restart / redeploy
+
+        self.assertIsNone(portal.query_one("SELECT id FROM users WHERE username = 'demo_driver'"))
+        cip = portal.query_one("SELECT button_color, active FROM request_types WHERE label = 'CIPs'")
+        self.assertEqual(cip["button_color"], "#123456")
+        self.assertEqual(cip["active"], 0)
+
+    def test_new_rows_get_ids(self):
+        new_id = portal.execute(
+            "INSERT INTO dispatcher_groups (name, sort_order) VALUES (?, ?)", ("Id Check", 5)
+        )
+        row = portal.query_one("SELECT name FROM dispatcher_groups WHERE id = ?", (new_id,))
+        self.assertEqual(row["name"], "Id Check")
+
+
+class PostgresTranslationTest(unittest.TestCase):
+    def test_translates_sqlite_sql(self):
+        sql = portal.to_postgres_sql(
+            "INSERT OR IGNORE INTO user_depots (user_id, depot_id) VALUES (?, ?)"
+        )
+        self.assertEqual(
+            sql, "INSERT INTO user_depots (user_id, depot_id) VALUES (%s, %s) ON CONFLICT DO NOTHING"
+        )
+        self.assertTrue(
+            portal.to_postgres_sql("INSERT INTO users (username) VALUES (?)").endswith("RETURNING id")
+        )
+        self.assertIn("ILIKE", portal.to_postgres_sql("SELECT 1 WHERE note LIKE ?"))
+
+
+@unittest.skipUnless(TEST_DATABASE_URL, "needs TEST_DATABASE_URL (Postgres)")
+class StarterImportTest(unittest.TestCase):
+    def test_fresh_postgres_gets_starter_data(self):
+        reset_postgres(TEST_DATABASE_URL)
+        portal.app.config.update(
+            TESTING=True, DATABASE_URL=TEST_DATABASE_URL, IMPORT_STARTER_DATA=True
+        )
+        portal.app.config.pop("_DB_READY_FOR", None)
+        portal.init_db()
+        starter = sqlite3.connect(portal.LOCAL_DB)
+        try:
+            for table in ("users", "depots", "request_types", "driver_requests"):
+                expected = starter.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                actual = portal.query_one(f"SELECT COUNT(*) AS count FROM {table}")["count"]
+                self.assertEqual(actual, expected, table)
+        finally:
+            starter.close()
+        # New rows must not collide with copied ids.
+        portal.execute("INSERT INTO depots (name, sort_order) VALUES (?, ?)", ("After Import", 1))
 
 
 if __name__ == "__main__":

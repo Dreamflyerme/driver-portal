@@ -1,4 +1,4 @@
-# Driver Dispatch Portal
+# QuickDispatch
 
 A small Flask web app for drivers to send non-urgent dispatch requests and for Dispatch/Admin users to manage them.
 
@@ -15,17 +15,7 @@ python app.py
 
 Open `http://127.0.0.1:5000`.
 
-First run admin login:
-
-- Username: `admin`
-- Password: `admin123`
-
-Change the admin password once the app is running.
-
-Demo/testing logins:
-
-- Driver: `demo_driver` / `driver123`
-- Dispatch: `demo_dispatch` / `dispatch123`
+On first run the app creates an admin account and demo driver/dispatch accounts. Ask the project owner for the starting logins, and change every default password straight away.
 
 ## Roles
 
@@ -46,11 +36,16 @@ Demo/testing logins:
 
 ## Data
 
-Local development uses SQLite at `data/driver_portal.sqlite3`.
+The app can store its data in two places:
 
-For the free Render showcase deploy, `data/driver_portal.sqlite3` is intentionally included in Git as the starter database. The app will boot from that committed database on Render.
+- **Postgres (live use):** set the `DATABASE_URL` environment variable to a Postgres connection string, such as one from a free [Neon](https://neon.tech) database. Data then survives restarts and redeploys.
+- **SQLite (local development):** when `DATABASE_URL` is not set, the app uses `data/driver_portal.sqlite3`.
 
-Render free services do not include persistent disks. Any changes written by the deployed app can be lost when Render restarts or redeploys the service. The committed starter database will still provide the showcase setup each time the app deploys.
+`data/driver_portal.sqlite3` is the committed starter database. The first time the app starts against an **empty** Postgres database, it copies in the starter data (depots, regions, driver buttons and accounts). It never does this again once the database has users, so it cannot overwrite real data.
+
+Without `DATABASE_URL`, Render's free plan has no permanent storage: anything the deployed app saves is lost when Render restarts or redeploys it.
+
+Starting accounts are only created on a brand-new database. Default driver buttons are only added if missing, so admin edits to them are kept across restarts.
 
 ## Render deployment
 
@@ -58,16 +53,19 @@ Render settings for this app:
 
 - Build command: `pip install -r requirements.txt`
 - Start command: `gunicorn app:app`
-- Environment variable: set `SECRET_KEY` to a long random value.
+- Environment variables:
+  - `SECRET_KEY`: a long random value.
+  - `DATABASE_URL`: the Postgres connection string. Leave it unset to fall back to the temporary SQLite starter database.
 
-The included `render.yaml` defines a free-tier-compatible web service. It does not attach a disk.
+After the first deploy with a new `DATABASE_URL`, log in and change the admin and demo passwords. With Postgres, those changes now stick.
 
-For durable production-style data on Render, upgrade to a service that supports persistent disks and set `DATABASE_PATH=/var/data/driver_portal.sqlite3`, or move the app to an external Postgres provider.
+## Tests
 
-If Render shows a 500 error immediately after deploy, check the service environment:
+```powershell
+python -m unittest test_smoke
+```
 
-- On the free Render plan, remove any `DATABASE_PATH=/var/data/driver_portal.sqlite3` environment variable.
-- Redeploy so the app uses the committed showcase database at `data/driver_portal.sqlite3`.
+To run the same tests against Postgres, point `TEST_DATABASE_URL` at a throwaway database. The tests wipe it.
 
 Do not upload `.venv`, `__pycache__`, `.env`, or extra local database backups.
 
@@ -83,6 +81,7 @@ Upload these files and folders:
 - `.gitignore`
 - `test_smoke.py`
 - `data/driver_portal.sqlite3`
+- `static/` (the app icon)
 
 Do not upload:
 
@@ -96,7 +95,7 @@ If using Git from a terminal:
 ```powershell
 git init
 git add app.py requirements.txt Procfile render.yaml README.md .gitignore test_smoke.py data/driver_portal.sqlite3
-git commit -m "Deploy driver dispatch portal"
+git commit -m "Deploy QuickDispatch"
 git branch -M main
 git remote add origin https://github.com/YOUR-USERNAME/YOUR-REPO.git
 git push -u origin main

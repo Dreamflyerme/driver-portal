@@ -1,7 +1,9 @@
 import os
+import re
 import json
 import shutil
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -21,6 +23,13 @@ from flask import (
 from werkzeug.security import check_password_hash, generate_password_hash
 from jinja2 import ChoiceLoader, DictLoader
 
+try:  # Postgres support is optional so local SQLite development needs no extra setup.
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+except ImportError:  # pragma: no cover - only hit when psycopg is not installed
+    psycopg = None
+
 
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
 LOCAL_DB = os.path.join(APP_ROOT, "data", "driver_portal.sqlite3")
@@ -32,6 +41,9 @@ def default_database_path():
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-me-before-production")
 app.config["DATABASE_PATH"] = os.environ.get("DATABASE_PATH", default_database_path())
+# When DATABASE_URL is set (e.g. a Neon Postgres connection string) the app stores
+# everything in Postgres. When it is empty the app uses the SQLite file above.
+app.config["DATABASE_URL"] = os.environ.get("DATABASE_URL", "").strip()
 app.config["PORTAL_TIMEZONE"] = os.environ.get("PORTAL_TIMEZONE", "Pacific/Auckland")
 
 
@@ -194,9 +206,156 @@ def format_local_datetime(value):
     return parsed.astimezone(portal_timezone()).strftime("%d/%m/%Y %H:%M")
 
 
+def using_postgres():
+    return bool(app.config.get("DATABASE_URL"))
+
+
+def database_identity():
+    """What init_db last prepared, so a config change in tests triggers a fresh init."""
+    return app.config.get("DATABASE_URL") or app.config["DATABASE_PATH"]
+
+
+if psycopg is not None:
+    IntegrityError = (sqlite3.IntegrityError, psycopg.errors.IntegrityError)
+else:  # pragma: no cover
+    IntegrityError = sqlite3.IntegrityError
+
+
+# Tables whose primary key is an auto-numbered "id" column. Inserts into these
+# get "RETURNING id" on Postgres so cursor.lastrowid works the same as SQLite.
+TABLES_WITH_ID = {
+    "users",
+    "dispatcher_groups",
+    "depots",
+    "request_types",
+    "driver_requests",
+    "request_comments",
+    "desk_profiles",
+}
+
+_INSERT_OR_IGNORE = re.compile(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", re.IGNORECASE)
+_INSERT_TABLE = re.compile(r"^\s*INSERT\s+INTO\s+(\w+)", re.IGNORECASE)
+_LIKE = re.compile(r"\bLIKE\b")
+
+
+def to_postgres_sql(sql):
+    """Translate the SQLite-flavoured SQL used throughout the app to Postgres."""
+    sql = sql.replace("%", "%%").replace("?", "%s")
+    ignore = bool(_INSERT_OR_IGNORE.search(sql))
+    if ignore:
+        sql = _INSERT_OR_IGNORE.sub("INSERT INTO", sql)
+        sql = sql.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+    sql = _LIKE.sub("ILIKE", sql)  # SQLite LIKE ignores case; Postgres needs ILIKE.
+    match = _INSERT_TABLE.match(sql)
+    if match and match.group(1).lower() in TABLES_WITH_ID and "RETURNING" not in sql.upper():
+        sql = sql.rstrip().rstrip(";") + " RETURNING id"
+    return sql
+
+
+def to_postgres_ddl(script):
+    return script.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+
+
+class PgCursor:
+    """Gives a psycopg cursor the small part of the sqlite3 cursor API the app uses."""
+
+    def __init__(self, cursor, returns_id):
+        self._cursor = cursor
+        self.lastrowid = None
+        self._pending = None
+        if returns_id:
+            row = cursor.fetchone()
+            self.lastrowid = row["id"] if row else None
+            self._pending = [row] if row else []
+
+    def fetchone(self):
+        if self._pending is not None:
+            return self._pending.pop(0) if self._pending else None
+        return self._cursor.fetchone() if self._cursor.description else None
+
+    def fetchall(self):
+        if self._pending is not None:
+            rows, self._pending = self._pending, []
+            return rows
+        return self._cursor.fetchall() if self._cursor.description else []
+
+
+class PgConnection:
+    """Wraps a pooled Postgres connection so it behaves like the sqlite3 connection."""
+
+    is_postgres = True
+
+    def __init__(self, pool):
+        self._pool = pool
+        self._conn = pool.getconn()
+
+    def execute(self, sql, params=()):
+        translated = to_postgres_sql(sql)
+        cursor = self._conn.execute(translated, tuple(params))
+        returns_id = translated.rstrip().endswith("RETURNING id")
+        return PgCursor(cursor, returns_id)
+
+    def executescript(self, script):
+        self._conn.execute(to_postgres_ddl(script))
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        if self._conn is None:
+            return
+        try:
+            self._conn.rollback()  # discard anything not committed
+        finally:
+            self._pool.putconn(self._conn)
+            self._conn = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        # Matches sqlite3: commit on success, roll back on error. Also hands the
+        # connection back to the pool, which sqlite3 does not need to do.
+        try:
+            if exc_type is None:
+                self.commit()
+        finally:
+            self.close()
+        return False
+
+
+_pg_pools = {}
+_pg_pools_lock = threading.Lock()
+
+
+def pg_pool(url):
+    with _pg_pools_lock:
+        pool = _pg_pools.get(url)
+        if pool is None:
+            if psycopg is None:
+                raise RuntimeError("DATABASE_URL is set but psycopg is not installed.")
+            pool = ConnectionPool(
+                url,
+                min_size=1,
+                max_size=int(os.environ.get("DATABASE_POOL_SIZE", "5")),
+                # prepare_threshold=None keeps it compatible with Neon's pooled endpoint.
+                kwargs={"row_factory": dict_row, "prepare_threshold": None},
+                # Neon pauses idle databases, which drops connections; check before use.
+                check=ConnectionPool.check_connection,
+                open=True,
+            )
+            _pg_pools[url] = pool
+        return pool
+
+
 def get_db():
+    if using_postgres():
+        return PgConnection(pg_pool(app.config["DATABASE_URL"]))
     db_path = app.config["DATABASE_PATH"]
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
     if (
         os.environ.get("DATABASE_PATH")
         and db_path != LOCAL_DB
@@ -228,6 +387,9 @@ def execute(sql, params=()):
 
 
 def ensure_column(db, table, column, definition):
+    if getattr(db, "is_postgres", False):
+        db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}")
+        return
     columns = {
         row["name"]
         for row in db.execute(f"PRAGMA table_info({table})").fetchall()
@@ -352,9 +514,77 @@ def init_db():
         )
         migrate_db(db)
         db.commit()
+        if getattr(db, "is_postgres", False) and app.config.get("IMPORT_STARTER_DATA", True):
+            import_starter_data_if_empty(db)
 
     seed_defaults()
-    app.config["_DB_READY_FOR"] = app.config["DATABASE_PATH"]
+    app.config["_DB_READY_FOR"] = database_identity()
+
+
+# Copy order respects foreign keys: a row is copied after the rows it points to.
+STARTER_COPY_ORDER = [
+    "dispatcher_groups",
+    "depots",
+    "desk_profiles",
+    "desk_profile_groups",
+    "request_types",
+    "users",
+    "user_depots",
+    "dispatch_preferences",
+    "driver_requests",
+    "request_comments",
+]
+
+
+def import_starter_data_if_empty(db, source_path=None):
+    """On a brand-new Postgres database, copy in the committed SQLite starter data.
+
+    This makes a fresh Neon database start with the same depots, regions, driver
+    buttons and accounts as the SQLite file in the repo. It only runs when the
+    Postgres database has no users yet, so it never overwrites real data.
+    """
+    source_path = source_path or LOCAL_DB
+    if not os.path.exists(source_path):
+        return False
+    if db.execute("SELECT COUNT(*) AS count FROM users").fetchone()["count"]:
+        return False
+    source = sqlite3.connect(source_path)
+    source.row_factory = sqlite3.Row
+    try:
+        for table in STARTER_COPY_ORDER:
+            exists = source.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            if not exists:
+                continue
+            target_columns = {
+                row["column_name"]
+                for row in db.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = ?",
+                    (table,),
+                ).fetchall()
+            }
+            rows = source.execute(f"SELECT * FROM {table}").fetchall()
+            for row in rows:
+                columns = [c for c in row.keys() if c in target_columns]
+                placeholders = ", ".join("?" for _ in columns)
+                db.execute(
+                    f"INSERT OR IGNORE INTO {table} ({', '.join(columns)}) VALUES ({placeholders})",
+                    [row[c] for c in columns],
+                )
+            if table in TABLES_WITH_ID:
+                # Point the id counter past the copied rows so new rows get fresh ids.
+                db.execute(
+                    f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+                    f"COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, false)"
+                )
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        source.close()
 
 
 def seed_defaults():
@@ -416,11 +646,7 @@ def seed_defaults():
                 """
                 INSERT INTO request_types (label, sort_order, active, button_color, form_schema)
                 VALUES (?, ?, 1, ?, ?)
-                ON CONFLICT(label) DO UPDATE SET
-                    sort_order = excluded.sort_order,
-                    active = 1,
-                    button_color = excluded.button_color,
-                    form_schema = excluded.form_schema
+                ON CONFLICT(label) DO NOTHING
                 """,
                 (
                     item["label"],
@@ -435,6 +661,8 @@ def seed_defaults():
                 (label,),
             )
 
+        # Starting accounts are only created on a brand-new database. Once real
+        # accounts exist, deleted demo accounts stay deleted after a restart.
         user_count = db.execute("SELECT COUNT(*) AS count FROM users").fetchone()["count"]
         if user_count == 0:
             db.execute(
@@ -453,7 +681,7 @@ def seed_defaults():
         seed_users = [
             ("demo_driver", "Demo Driver", "driver123", "driver"),
             ("demo_dispatch", "Demo Dispatch", "dispatch123", "dispatch"),
-        ]
+        ] if user_count == 0 else []
         for username, display_name, password, role in seed_users:
             exists = db.execute(
                 "SELECT id FROM users WHERE username = ?", (username,)
@@ -495,9 +723,7 @@ def seed_defaults():
                 INSERT INTO desk_profiles
                     (name, description, is_default, active, sort_order)
                 VALUES (?, ?, ?, 1, ?)
-                ON CONFLICT(name) DO UPDATE SET
-                    description = excluded.description,
-                    sort_order = excluded.sort_order
+                ON CONFLICT(name) DO NOTHING
                 """,
                 (name, description, is_default, sort_order),
             )
@@ -522,7 +748,7 @@ def seed_defaults():
 
 @app.before_request
 def ensure_db():
-    if app.config.get("_DB_READY_FOR") != app.config["DATABASE_PATH"]:
+    if app.config.get("_DB_READY_FOR") != database_identity():
         init_db()
 
 
@@ -871,7 +1097,8 @@ BASE_TEMPLATE = """
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ title }} | Driver Dispatch Portal</title>
+  <title>{{ title }} | QuickDispatch</title>
+  <link rel="icon" href="{{ url_for('static', filename='quickdispatch-icon.svg') }}" type="image/svg+xml">
   <style>
     :root {
       --ink: #17202a;
@@ -1355,7 +1582,7 @@ BASE_TEMPLATE = """
 <body>
   <header class="topbar">
     <div class="shell topbar-inner">
-      <div class="brand"><img src="{{ url_for('static', filename='fonterra-logo.png') }}" alt="Fonterra" style="height:34px;vertical-align:middle;margin-right:10px;">Transport Driver Portal</div>
+      <div class="brand"><img src="{{ url_for('static', filename='quickdispatch-icon.svg') }}" alt="" style="height:34px;vertical-align:middle;margin-right:10px;">QuickDispatch</div>
       <nav class="nav">
         {% if user %}
           <span class="chip">{{ user.display_name }} · {{ user.role|title }}</span>
@@ -1452,8 +1679,8 @@ def login():
 
     body = """
     <section class="panel" style="max-width:460px;margin:48px auto;text-align:center;">
-      <img src="{{ url_for('static', filename='fonterra-logo.png') }}" alt="Fonterra" style="max-width:300px;width:85%;margin:0 auto 18px;display:block;">
-      <h1>Transport Driver Portal</h1>
+      <img src="{{ url_for('static', filename='quickdispatch-icon.svg') }}" alt="" style="width:88px;height:88px;margin:0 auto 18px;display:block;">
+      <h1>QuickDispatch</h1>
       <p class="small">Non-urgent transport updates for Dispatch.</p>
       <form method="post" style="text-align:left;">
         <div class="field"><label for="username">Driver number or username</label><input id="username" name="username" autocomplete="username" required autofocus></div>
@@ -1490,7 +1717,7 @@ def request_access():
                 """, (username, display_name, generate_password_hash(password), now_iso(), driver_number, depot_id))
                 flash("Access requested. Your depot team must approve the account before you can log in.")
                 return redirect(url_for("login"))
-            except sqlite3.IntegrityError:
+            except IntegrityError:
                 flash("That driver number already has an account or pending request.")
     body = """
     <section class="panel" style="max-width:560px;margin:auto;">
@@ -1677,7 +1904,7 @@ def depot_update_driver(user_id):
             (display_name, driver_number, driver_number, depot_id, user_id),
         )
         flash("Driver details updated.")
-    except sqlite3.IntegrityError:
+    except IntegrityError:
         flash("That driver number is already in use.")
     return redirect(url_for("depot_access_dashboard"))
 
@@ -3472,7 +3699,7 @@ def admin_create_user():
         if new_user:
             execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (new_user["id"],))
         flash("User created with a temporary password.")
-    except sqlite3.IntegrityError:
+    except IntegrityError:
         flash("That username is already in use.")
     return redirect(url_for("admin_dashboard"))
 
@@ -3498,7 +3725,7 @@ def admin_update_user(user_id):
             (values["username"], values["display_name"], storage_role, access_role, values["role"], values["username"], values["role"], request.form.get("home_depot_id") or None, values["role"], request.form.get("default_desk_profile_id") or None, user_id),
         )
         flash("User updated.")
-    except sqlite3.IntegrityError:
+    except IntegrityError:
         flash("That username is already in use.")
     return redirect(url_for("admin_dashboard"))
 
@@ -3578,7 +3805,7 @@ def admin_create_request_type():
             )
             flash("Request button added.")
             return redirect(url_for("admin_edit_request_type", type_id=type_id))
-        except sqlite3.IntegrityError:
+        except IntegrityError:
             flash("That request button already exists.")
     return redirect(url_for("admin_dashboard") + "#driver-flows")
 
@@ -3798,7 +4025,7 @@ def admin_create_group():
                 (name, sort_order),
             )
             flash("Dispatcher group added.")
-        except sqlite3.IntegrityError:
+        except IntegrityError:
             flash("That dispatcher group already exists.")
     return redirect(url_for("admin_dashboard"))
 
@@ -3866,7 +4093,7 @@ def admin_create_desk_profile():
             replace_desk_profile_groups(db, cur.lastrowid, group_ids)
             db.commit()
         flash("Desk profile created.")
-    except sqlite3.IntegrityError:
+    except IntegrityError:
         flash("That desk profile already exists.")
     return redirect(url_for("admin_dashboard") + "#desk-profiles")
 
@@ -3925,7 +4152,7 @@ def admin_create_depot():
                 (name, group_id, sort_order),
             )
             flash("Depot added.")
-        except sqlite3.IntegrityError:
+        except IntegrityError:
             flash("That depot already exists.")
     return redirect(url_for("admin_dashboard"))
 

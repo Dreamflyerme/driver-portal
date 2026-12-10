@@ -35,5 +35,5 @@ Use a copy of production data where possible. The application migrates the SQLit
 ## Page state and branding
 
 1. Expand several Admin sections, edit and save one record, and confirm the page returns to the same position, keeps other sections expanded, and collapses the edited record.
-2. Confirm the Fonterra logo appears on login and in headers across Driver, Dispatch, Admin and Depot pages.
+2. Confirm the QuickDispatch icon appears on login and in headers across Driver, Dispatch, Admin and Depot pages.
 3. Confirm the browser favicon appears where supported.

@@ -1,5 +1,18 @@
 # Change log
 
+## Permanent data with Postgres
+
+- Added Postgres support. Set `DATABASE_URL` to store data permanently; without it the app uses SQLite as before.
+- A new, empty Postgres database is filled from the committed starter database on first start.
+- Demo accounts are no longer re-created on every restart, and default driver buttons and desk profiles no longer overwrite admin edits on restart.
+- Tests can run against Postgres via `TEST_DATABASE_URL`, and cover restart behaviour.
+
+## QuickDispatch rename
+
+- Renamed the app to QuickDispatch and replaced the company logo with a neutral icon.
+- Removed default login passwords from the README.
+- Updated the driver lifecycle smoke test for the required password change on first login.
+
 ## Refined driver and admin flow editor
 
 ### Driver experience
