@@ -583,6 +583,36 @@ class DriverMessagesTest(PortalTestCase):
         self.assertIn('href="/dispatch/messages"', board)
 
 
+class DispatchBoardTidyTest(PortalTestCase):
+    """The board stays compact: short toolbar, no routine banners, full text on hover."""
+
+    def test_toolbar_banners_and_hover_text(self):
+        driver = portal.app.test_client()
+        driver.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        depots = {d["name"]: d["id"] for d in portal.query_all("SELECT id, name FROM depots")}
+        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": depots["Clandeboye"]})
+        rt = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
+        long_note = "Running about forty minutes late because of the detour " * 3
+        driver.post("/driver/request", data={"request_type_id": rt["id"], "note": long_note}, headers={"X-Requested-With": "fetch"})
+        request_id = portal.query_one("SELECT id FROM driver_requests")["id"]
+
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        board = dispatch.get("/dispatch").get_data(as_text=True)
+        self.assertIn("Showing: <strong>everything</strong>", board)
+        self.assertIn('class="cell-clip"', board)
+        self.assertIn(long_note.strip(), board)
+        group = portal.query_one("SELECT id FROM dispatcher_groups WHERE name = 'Clandeboye'")["id"]
+        self.assertIn("Showing: <strong>Clandeboye · New</strong>", dispatch.get(f"/dispatch?group_id={group}&status=new").get_data(as_text=True))
+
+        response = dispatch.post(f"/dispatch/request/{request_id}/acknowledge", data={"comment": "On it"}, follow_redirects=True)
+        self.assertNotIn("acknowledged.</div>", response.get_data(as_text=True))
+        self.assertNotIn('class="flash"', response.get_data(as_text=True))
+
+        response = dispatch.post("/dispatch/messages", data={"driver_user_id": 99999, "body": "x", "return_to": "/dispatch"}, follow_redirects=True)
+        self.assertIn('class="toast-stack"', response.get_data(as_text=True))
+
+
 class DriverScreenTest(PortalTestCase):
     """Open requests sit at the top; finished ones move to Earlier after a while."""
 

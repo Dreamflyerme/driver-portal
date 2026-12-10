@@ -1,5 +1,12 @@
 # Change log
 
+## Tidier dispatch board
+
+- Long driver notes and details are cut to two lines on a PC. Hover over one to see the full text in a pop-up.
+- The filter area is now one slim row: Active only / Full list, a **Showing: …** button that says which regions, status, depot or search are in view (click it for the filters and default regions), **Select done**, **Message a driver**, and the live indicator.
+- No more "Request #35 acknowledged / completed / deleted" banners after routine actions. Other messages (like "Message sent" or an error) appear briefly in the bottom corner and fade away.
+- The board only redraws when something has changed, instead of every second.
+
 ## Messages to drivers and a tidier driver screen
 
 - Dispatch can send a driver a free-text message: **Message a driver** on the board (pick any driver), or **Message driver** in a request's ⋯ menu. It sits at the very top of the driver's screen in yellow until they tap **Got it**, and their phone gets a notification if notifications are on. **Messages to drivers** shows the last 7 days, with "Not seen yet" or the time they tapped Got it.

@@ -1909,6 +1909,29 @@ BASE_TEMPLATE = """
   .driver-request .dr-reply{grid-column:1 / span 2;font-size:14px;background:#f1f5f9;border-radius:8px;padding:6px 8px;margin-top:4px}
   .driver-request .dr-more{padding:0 12px 12px}
   #driver-earlier > summary{cursor:pointer}
+  .toast-stack{position:fixed;right:16px;bottom:16px;z-index:300;display:grid;gap:8px;max-width:380px}
+  .toast-stack .flash{margin:0;box-shadow:0 10px 30px rgba(15,23,42,.2);animation:toast-out .5s ease 5s forwards}
+  @keyframes toast-out{to{opacity:0;visibility:hidden}}
+  .tools-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  .tools-row .live-indicator{margin-left:auto}
+  .dispatch-tools{padding:8px 10px}
+  .dispatch-tools .segmented a{padding:6px 10px}
+  .filter-panel{position:relative;min-width:0;max-width:100%}
+  .filter-panel > summary.filter-toggle{display:inline-flex!important;gap:4px;align-items:center;max-width:46vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin:0}
+  .filter-panel > summary.filter-toggle strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .filter-drop{position:absolute;top:calc(100% + 6px);left:0;z-index:120;background:#fff;border:1px solid var(--line,#e2e8f0);border-radius:12px;box-shadow:0 18px 40px rgba(15,23,42,.18);padding:12px;width:min(820px,92vw)}
+  .filter-drop form.inline{gap:8px}
+  .filter-drop-foot{border-top:1px solid var(--line,#e2e8f0);margin-top:10px;padding-top:10px}
+  @media (min-width: 821px){
+    .dispatch-table .cell-clip{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:340px}
+  }
+  .cell-pop{position:fixed;z-index:400;max-width:440px;background:#0f172a;color:#fff;border-radius:10px;padding:10px 12px;font-size:14px;line-height:1.4;box-shadow:0 14px 34px rgba(15,23,42,.35);pointer-events:none;white-space:normal}
+  .cell-pop strong{color:#bfdbfe}
+  @media (max-width: 820px){
+    .filter-panel{flex:1 1 100%}
+    .filter-panel > summary.filter-toggle{display:flex!important;width:100%;max-width:100%;box-sizing:border-box}
+    .filter-drop{position:static;width:auto;box-shadow:none;margin-top:8px}
+  }
   .count-dot{display:inline-flex;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#dc2626;color:#fff;font-size:12px;font-weight:900;align-items:center;justify-content:center;margin-left:4px}
   .feedback-kinds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
   .feedback-kinds label{display:flex;align-items:center;gap:8px;border:1px solid var(--line,#cbd5e1);border-radius:12px;padding:12px;font-weight:700;cursor:pointer}
@@ -1937,9 +1960,12 @@ BASE_TEMPLATE = """
     </div>
   </header>
   <main class="shell">
-    {% for message in get_flashed_messages() %}
-      <div class="flash">{{ message }}</div>
-    {% endfor %}
+    {% set messages = get_flashed_messages() %}
+    {% if messages %}
+      <div class="{{ 'toast-stack' if request.endpoint == 'dispatch_dashboard' else 'flash-stack' }}" role="status">
+        {% for message in messages %}<div class="flash">{{ message }}</div>{% endfor %}
+      </div>
+    {% endif %}
     <div class="install-banner" id="install-banner" hidden>
       <img src="{{ url_for('static', filename='icons/icon-192.png') }}" alt="">
       <div class="install-text" id="install-text">
@@ -3438,8 +3464,8 @@ def dispatch_dashboard():
                 <td class="c-driver">{{ item.driver_name }}</td>
                 <td class="c-supply{% if not item.supply_number %} m-empty{% endif %}"><span class="m-label">Supply </span><strong>{{ item.supply_number or '-' }}</strong></td>
                 <td class="c-request"><strong>{{ item.request_type_label }}</strong></td>
-                <td class="c-details{% if not item.details_summary %} m-empty{% endif %}">{{ item.details_summary or '-' }}</td>
-                <td class="c-notes">
+                <td class="c-details{% if not item.details_summary %} m-empty{% endif %}"><div class="cell-clip">{{ item.details_summary or '-' }}</div></td>
+                <td class="c-notes"><div class="cell-clip">
                   {% set comments = comments_by_request.get(item.id, []) %}
                   {% if item.note %}
                     <div><strong>Driver:</strong> {{ item.note }}</div>
@@ -3450,7 +3476,7 @@ def dispatch_dashboard():
                   {% if not item.note and not comments %}
                     <span class="small">No notes</span>
                   {% endif %}
-                </td>
+                </div>                </td>
                 <td class="c-status"><span class="m-status {{ item.status }}">{{ item.status|title }}</span></td>
                 <td class="c-action">
                   <div class="action-pills">
@@ -3678,63 +3704,56 @@ def dispatch_dashboard():
       // Phones must confirm their regions before using the board.
       if (QD.isPhone && !{{ 'true' if desk else 'false' }}) window.location.replace("{{ url_for('dispatch_start') }}");
     </script>
+    {% set ns = namespace(bits=[], regions=[]) %}
+    {% for group in groups if group.id|string in selected_group_set %}{% set ns.regions = ns.regions + [group.name] %}{% endfor %}
+    {% if ns.regions %}{% set ns.bits = ns.bits + [(ns.regions|join(', ')) if ns.regions|length <= 2 else (ns.regions|length ~ ' regions')] %}{% endif %}
+    {% if filters.status %}{% set ns.bits = ns.bits + [filters.status|title] %}{% endif %}
+    {% for depot in depots if filters.depot_id|string == depot.id|string %}{% set ns.bits = ns.bits + [depot.name] %}{% endfor %}
+    {% if filters.search %}{% set ns.bits = ns.bits + ['"' ~ filters.search ~ '"'] %}{% endif %}
     <section class="dispatch-tools">
-      <div class="inline" style="justify-content: space-between; align-items: flex-start;">
-        <div>
-          <div class="segmented">
-            <a class="{% if view_mode == 'active' %}active{% endif %}" href="{{ url_for('dispatch_dashboard', view='active', profile_id=profile_id, status=filters.status, depot_id=filters.depot_id, search=filters.search, group_id=selected_group_set|list) }}">Active only</a>
-            <a class="{% if view_mode == 'full' %}active{% endif %}" href="{{ url_for('dispatch_dashboard', view='full', profile_id=profile_id, status=filters.status, depot_id=filters.depot_id, search=filters.search, group_id=selected_group_set|list) }}">Full list</a>
-          </div>
-          <p class="small" style="margin-top: 8px;">Active only hides Done items. Full list shows New, Acknowledged, and Done for the selected desk/queues.</p>
-          <span class="live-indicator" id="dispatch-live-status">Live refresh on</span>
-          <a class="btn compact" style="margin-left:8px;" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
+      <div class="tools-row">
+        <div class="segmented">
+          <a class="{% if view_mode == 'active' %}active{% endif %}" title="Hides Done requests" href="{{ url_for('dispatch_dashboard', view='active', profile_id=profile_id, status=filters.status, depot_id=filters.depot_id, search=filters.search, group_id=selected_group_set|list) }}">Active only</a>
+          <a class="{% if view_mode == 'full' %}active{% endif %}" title="New, Acknowledged and Done" href="{{ url_for('dispatch_dashboard', view='full', profile_id=profile_id, status=filters.status, depot_id=filters.depot_id, search=filters.search, group_id=selected_group_set|list) }}">Full list</a>
         </div>
-        <details class="filter-panel" id="dispatch-filters" open>
-        <summary class="btn ghost filter-toggle">Filters{% if filters.status or filters.depot_id or filters.search %} (on){% endif %}</summary>
+        <details class="filter-panel" id="dispatch-filters">
+          <summary class="btn ghost compact filter-toggle" title="Change regions, status, depot or search">Showing: <strong>{{ ns.bits|join(' · ') if ns.bits else 'everything' }}</strong> &#9662;</summary>
+          <div class="filter-drop">
         <form class="inline" method="get">
-          <input type="hidden" name="view" value="{{ view_mode }}">
-          <select id="desk-profile-select" name="profile_id" style="width: 220px;">
-            <option value="">Custom view</option>
-            {% for profile in desk_profiles %}
-              <option value="{{ profile.id }}" {% if profile_id|string == profile.id|string %}selected{% endif %}>{{ profile.name }}</option>
-            {% endfor %}
-          </select>
-          <select name="status" style="width: 150px;">
-            <option value="">All statuses</option>
-            {% for status in ['new', 'acknowledged', 'done'] %}
-              <option value="{{ status }}" {% if filters.status == status %}selected{% endif %}>{{ status|title }}</option>
-            {% endfor %}
-          </select>
-          <select name="depot_id" style="width: 180px;">
-            <option value="">All depots</option>
-            {% for depot in depots %}
-              <option value="{{ depot.id }}" {% if filters.depot_id|string == depot.id|string %}selected{% endif %}>{{ depot.name }}</option>
-            {% endfor %}
-          </select>
-          <input name="search" value="{{ filters.search }}" placeholder="Driver, truck, note" style="width: 220px;">
-          <span class="inline" style="max-width: 560px;">
-            {% for group in groups %}
-              <label class="chip">
-                <input type="checkbox" name="group_id" value="{{ group.id }}" style="width: auto; min-height: 0;" {% if group.id|string in selected_group_set %}checked{% endif %}>
-                {{ group.name }}
-              </label>
-            {% endfor %}
-          </span>
-          <button class="btn" type="submit">Filter</button>
-          <a class="btn ghost" href="{{ url_for('dispatch_dashboard', view=view_mode) }}">Clear</a>
-        </form>
-        </details>
-      </div>
-      <div class="inline" style="margin-top: 10px;">
-        <button id="multi-select-toggle" class="btn ghost" type="button">Select completed requests</button>
-        <span class="small">Select Done items only when cleanup is needed.</span>
-      </div>
-      <form id="bulk-delete-done-form" class="bulk-delete-tools" method="post" action="{{ url_for('bulk_delete_done_requests') }}" onsubmit="return confirm('Delete selected Done requests? This will remove their comments too.');">
-        <button id="bulk-delete-done-button" class="btn red" type="submit" disabled>Delete selected Done</button>
-        <button id="multi-select-cancel" class="btn ghost" type="button">Cancel</button>
-      </form>
-      {% if user.role == 'dispatch' %}
-        <form class="pc-only" method="post" action="{{ url_for('save_dispatch_preferences') }}" style="margin-top: 10px;">
+            <input type="hidden" name="view" value="{{ view_mode }}">
+            <select id="desk-profile-select" name="profile_id" style="width: 220px;">
+              <option value="">Custom view</option>
+              {% for profile in desk_profiles %}
+                <option value="{{ profile.id }}" {% if profile_id|string == profile.id|string %}selected{% endif %}>{{ profile.name }}</option>
+              {% endfor %}
+            </select>
+            <select name="status" style="width: 150px;">
+              <option value="">All statuses</option>
+              {% for status in ['new', 'acknowledged', 'done'] %}
+                <option value="{{ status }}" {% if filters.status == status %}selected{% endif %}>{{ status|title }}</option>
+              {% endfor %}
+            </select>
+            <select name="depot_id" style="width: 180px;">
+              <option value="">All depots</option>
+              {% for depot in depots %}
+                <option value="{{ depot.id }}" {% if filters.depot_id|string == depot.id|string %}selected{% endif %}>{{ depot.name }}</option>
+              {% endfor %}
+            </select>
+            <input name="search" value="{{ filters.search }}" placeholder="Driver, truck, note" style="width: 220px;">
+            <span class="inline" style="max-width: 560px;">
+              {% for group in groups %}
+                <label class="chip">
+                  <input type="checkbox" name="group_id" value="{{ group.id }}" style="width: auto; min-height: 0;" {% if group.id|string in selected_group_set %}checked{% endif %}>
+                  {{ group.name }}
+                </label>
+              {% endfor %}
+            </span>
+            <button class="btn" type="submit">Filter</button>
+            <a class="btn ghost" href="{{ url_for('dispatch_dashboard', view=view_mode) }}">Clear</a>
+          </form>
+            <div class="filter-drop-foot">
+      {% if user.role == 'dispatch' %}<p class="small" style="margin:0 0 6px;">Default regions when you open the board:</p>
+        <form class="pc-only" method="post" action="{{ url_for('save_dispatch_preferences') }}" >
           <div class="inline">
             {% for group in groups %}
               <label class="chip">
@@ -3746,7 +3765,19 @@ def dispatch_dashboard():
           </div>
         </form>
       {% endif %}
+            </div>
+          </div>
+        </details>
+        <button id="multi-select-toggle" class="btn ghost compact" type="button" title="Tick Done requests to delete them">Select done</button>
+        <a class="btn compact" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
+        <span class="live-indicator" id="dispatch-live-status">Live</span>
+      </div>
+      <form id="bulk-delete-done-form" class="bulk-delete-tools" method="post" action="{{ url_for('bulk_delete_done_requests') }}" onsubmit="return confirm('Delete selected Done requests? This will remove their comments too.');">
+        <button id="bulk-delete-done-button" class="btn red compact" type="submit" disabled>Delete selected Done</button>
+        <button id="multi-select-cancel" class="btn ghost compact" type="button">Cancel</button>
+      </form>
     </section>
+    <div id="cell-pop" class="cell-pop" hidden></div>
     <section id="dispatch-board">
       {{ request_table(visible_requests) }}
     </section>
@@ -3807,6 +3838,7 @@ def dispatch_dashboard():
       // On a phone, start with the filters folded away so the requests come first.
       if (window.matchMedia("(max-width: 820px)").matches) document.getElementById("dispatch-filters").open = false;
       let dispatchRefreshBusy = false;
+      let lastBoardHtml = document.getElementById("dispatch-board").innerHTML;
       const queueMenu = document.getElementById("queue-menu");
       const queueMenuForm = document.getElementById("queue-menu-form");
       const queueMenuDeleteForm = document.getElementById("queue-menu-delete-form");
@@ -3848,7 +3880,7 @@ def dispatch_dashboard():
       function setMultiSelectMode(active) {
         document.body.classList.toggle("multi-select-active", active);
         if (multiSelectToggle) {
-          multiSelectToggle.textContent = active ? "Multi select on" : "Multi select";
+          multiSelectToggle.textContent = active ? "Selecting done…" : "Select done";
           multiSelectToggle.classList.toggle("secondary", active);
         }
         if (!active) {
@@ -3967,12 +3999,14 @@ def dispatch_dashboard():
           const doc = new DOMParser().parseFromString(html, "text/html");
           const nextBoard = doc.getElementById("dispatch-board");
           const board = document.getElementById("dispatch-board");
-          if (nextBoard && board) {
+          if (nextBoard && board && nextBoard.innerHTML !== lastBoardHtml) {
+            lastBoardHtml = nextBoard.innerHTML;
+            hideCellPop();
             board.innerHTML = nextBoard.innerHTML;
             updateBulkDeleteButton();
-            const status = document.getElementById("dispatch-live-status");
-            if (status) status.textContent = "Updated " + new Date().toLocaleTimeString();
           }
+          const status = document.getElementById("dispatch-live-status");
+          if (status) status.textContent = "Live · " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
         } catch (error) {
           const status = document.getElementById("dispatch-live-status");
           if (status) status.textContent = "Refresh paused";
@@ -3982,6 +4016,29 @@ def dispatch_dashboard():
       }
       updateBulkDeleteButton();
       setInterval(refreshDispatchBoard, 1000);
+      // Close the filter drop-down when clicking elsewhere.
+      document.addEventListener("click", (event) => {
+        const panel = document.getElementById("dispatch-filters");
+        if (panel.open && !panel.contains(event.target)) panel.open = false;
+      });
+      // Hovering a cut-off note or details cell shows the full text.
+      const cellPop = document.getElementById("cell-pop");
+      let cellPopFor = null;
+      function hideCellPop() { cellPop.hidden = true; cellPopFor = null; }
+      document.addEventListener("mouseover", (event) => {
+        const cell = event.target.closest(".cell-clip");
+        if (cell === cellPopFor) return;
+        if (!cell || cell.scrollHeight <= cell.clientHeight + 1) { hideCellPop(); return; }
+        cellPopFor = cell;
+        cellPop.innerHTML = cell.innerHTML;
+        cellPop.hidden = false;
+        const box = cell.getBoundingClientRect();
+        const width = cellPop.offsetWidth;
+        cellPop.style.left = Math.max(8, Math.min(box.left, window.innerWidth - width - 8)) + "px";
+        const below = box.bottom + 6;
+        cellPop.style.top = (below + cellPop.offsetHeight < window.innerHeight ? below : Math.max(8, box.top - cellPop.offsetHeight - 6)) + "px";
+      });
+      window.addEventListener("scroll", hideCellPop, true);
     </script>
     """
     return render_page(
@@ -4177,7 +4234,6 @@ def reassign_request(request_id):
             visible_to_driver=False,
         )
         notify_dispatchers_of_request(request_id)  # tell whoever covers the new queue
-    flash(f"Request #{request_id} moved to {group['name']}.")
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
@@ -4192,7 +4248,6 @@ def add_dispatch_note(request_id):
         flash("Enter a note before saving.")
         return redirect(request.referrer or url_for("dispatch_dashboard"))
     add_request_comment(request_id, note, visible_to_driver=False)
-    flash(f"Note added to request #{request_id}.")
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
@@ -4206,7 +4261,6 @@ def delete_done_request(request_id):
         flash("Only Done requests can be deleted.")
         return redirect(request.referrer or url_for("dispatch_dashboard"))
     execute("DELETE FROM driver_requests WHERE id = ?", (request_id,))
-    flash(f"Done request #{request_id} deleted.")
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
@@ -4239,7 +4293,6 @@ def bulk_delete_done_requests():
                 done_ids,
             )
         db.commit()
-    flash(f"Deleted {len(done_ids)} Done request{'s' if len(done_ids) != 1 else ''}.")
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
@@ -4559,7 +4612,6 @@ def reset_request(request_id):
         """,
         (request_id,),
     )
-    flash(f"Request #{request_id} restored to new.")
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
@@ -4586,7 +4638,6 @@ def acknowledge_request(request_id):
         request_id,
         request.form.get("comment", "Dispatch has acknowledged this request."),
     )
-    flash(f"Request #{request_id} acknowledged.")
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
@@ -4612,7 +4663,6 @@ def complete_request(request_id):
             request_id,
             request.form.get("comment", "Dispatch has completed this request."),
         )
-    flash(f"Request #{request_id} completed.")
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
