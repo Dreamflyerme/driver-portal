@@ -1228,6 +1228,18 @@ BASE_TEMPLATE = """
       if (!response.ok) throw new Error("the server refused it (" + response.status + ")");
       return sub.endpoint;
     }
+    // While the free server is waking up, the host briefly redirects to a loading page,
+    // which browsers refuse for the app helper. Wake the server and try again a few times.
+    async function registerHelper() {
+      for (let attempt = 1; ; attempt++) {
+        try { return await navigator.serviceWorker.register("/sw.js"); }
+        catch (err) {
+          if (attempt >= 4) throw err;
+          await fetch("/sw.js", {cache: "no-store"}).catch(() => null);
+          await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+        }
+      }
+    }
     // Run one step; if it fails, say which step and why, so problems can be reported.
     async function step(name, work) {
       try { return await work(); }
@@ -1243,7 +1255,7 @@ BASE_TEMPLATE = """
       const permission = await Notification.requestPermission();
       if (permission !== "granted") return {error: "blocked"};
       const reg = await step("Setting up the app helper", async () => {
-        await navigator.serviceWorker.register("/sw.js");
+        await registerHelper();
         return withTimeout(navigator.serviceWorker.ready, 20, "Starting the app helper");
       });
       const sub = await step("Registering with the browser's push service", async () => {
