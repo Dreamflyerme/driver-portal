@@ -667,6 +667,11 @@ def init_db():
                 created_at TEXT NOT NULL,
                 reviewed_at TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                setting TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
         migrate_db(db)
@@ -1890,6 +1895,26 @@ BASE_TEMPLATE = """
     .record-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
     .routing-summary { color:var(--muted); font-size:13px; }
     .admin-list-head { display:grid; grid-template-columns:minmax(180px, 2fr) minmax(120px, 1fr) minmax(100px, .8fr) auto; gap:12px; padding:0 14px 5px; color:var(--muted); font-size:12px; font-weight:900; text-transform:uppercase; letter-spacing:.04em; }
+    /* ---- Notice to users ---- */
+    .app-notice { display:flex; gap:10px; align-items:flex-start; background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; border-radius:10px; padding:10px 12px; margin-bottom:14px; }
+    .app-notice-icon { flex:none; width:22px; height:22px; border-radius:50%; background:var(--blue); color:#fff; font-weight:900; font-size:13px; display:flex; align-items:center; justify-content:center; font-family:Georgia, serif; }
+    .app-notice-text { flex:1; white-space:pre-line; font-weight:600; line-height:1.4; }
+    .app-notice-close { flex:none; border:0; background:none; font-size:22px; line-height:1; color:#1e3a8a; cursor:pointer; padding:0 4px; }
+    .login-notice { text-align:left; white-space:pre-line; background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; font-weight:600; border-radius:10px; padding:12px 14px; margin:4px 0 16px; line-height:1.4; }
+    .notice-panel { margin-bottom:16px; }
+    .notice-panel > summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    .notice-panel > summary::-webkit-details-marker { display:none; }
+    .notice-panel > summary strong { font-size:17px; }
+    .notice-panel > summary .notice-preview { color:var(--muted); font-size:14px; flex:1 1 200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .notice-panel > summary::after { content:"Edit"; color:var(--blue); font-weight:800; font-size:14px; margin-left:auto; }
+    .notice-panel[open] > summary::after { content:"Close"; }
+    .notice-panel form { margin-top:14px; }
+    .notice-where { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:16px; margin-bottom:12px; }
+    .notice-box { border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+    .notice-box h3 { margin-bottom:8px; }
+    .notice-box textarea { min-height:76px; }
+    @media (max-width: 640px) { .notice-where { grid-template-columns:1fr; } }
+
     /* ---- Admin: tabs and lists ---- */
     .admin-hero { margin-bottom: 10px; }
     .admin-tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin:0 0 18px; overflow-x:auto; scrollbar-width:none; }
@@ -2284,6 +2309,21 @@ BASE_TEMPLATE = """
         {% for message in messages %}<div class="flash">{{ message }}</div>{% endfor %}
       </div>
     {% endif %}
+    {% if app_notice %}
+      <div class="app-notice" id="app-notice" data-id="{{ app_notice.id }}" role="note">
+        <span class="app-notice-icon" aria-hidden="true">i</span>
+        <div class="app-notice-text">{{ app_notice.text }}</div>
+        <button type="button" class="app-notice-close" aria-label="Hide this notice" title="Hide until it changes">&times;</button>
+      </div>
+      <script>
+        (function () {
+          const box = document.getElementById("app-notice");
+          const key = "notice-hidden";
+          if (localStorage.getItem(key) === box.dataset.id) box.remove();
+          else box.querySelector(".app-notice-close").addEventListener("click", () => { localStorage.setItem(key, box.dataset.id); box.remove(); });
+        })();
+      </script>
+    {% endif %}
     <div class="install-banner" id="install-banner" hidden>
       <img src="{{ url_for('static', filename='icons/icon-192.png') }}" alt="">
       <div class="install-text" id="install-text">
@@ -2361,6 +2401,64 @@ BASE_TEMPLATE = """
 """
 
 
+NOTICE_DEFAULT = {"login_text": "", "login_on": False, "app_text": "", "app_on": False, "audience": "everyone", "regions": []}
+
+
+def get_notice():
+    """The admin's two notices: one on the login screen, one inside the app."""
+    row = query_one("SELECT value FROM app_settings WHERE setting = 'notice'")
+    notice = dict(NOTICE_DEFAULT)
+    if row:
+        try:
+            notice.update({k: v for k, v in json.loads(row["value"]).items() if k in NOTICE_DEFAULT})
+        except (TypeError, ValueError, AttributeError):
+            pass
+    notice["login_text"] = (notice.get("login_text") or "").strip()
+    notice["app_text"] = (notice.get("app_text") or "").strip()
+    notice["login_on"] = bool(notice["login_on"] and notice["login_text"])
+    notice["app_on"] = bool(notice["app_on"] and notice["app_text"])
+    if notice["audience"] not in {"everyone", "drivers"}:
+        notice["audience"] = "everyone"
+    notice["regions"] = [int(r) for r in notice.get("regions") or [] if str(r).isdigit()]
+    notice["app_id"] = hashlib.sha1(notice["app_text"].encode("utf-8")).hexdigest()[:10]
+    return notice
+
+
+def save_notice(notice):
+    value = json.dumps({key: notice[key] for key in NOTICE_DEFAULT})
+    execute(
+        "INSERT INTO app_settings (setting, value) VALUES ('notice', ?) "
+        "ON CONFLICT (setting) DO UPDATE SET value = excluded.value",
+        (value,),
+    )
+
+
+def login_notice():
+    notice = get_notice()
+    return notice["login_text"] if notice["login_on"] else None
+
+
+def app_notice_for(user):
+    """The in-app notice for this person, as {"text", "id"}, or None."""
+    notice = get_notice()
+    if not user or not notice["app_on"]:
+        return None
+    if notice["audience"] == "drivers" and user["role"] != "driver":
+        return None
+    if notice["regions"] and user["role"] in {"driver", "depot"}:
+        # Drivers: the region of the depot they're running from today (else their home depot).
+        # Depot staff: the regions of the depots they look after. Dispatch and admins see it anyway.
+        group_of = {row["id"]: row["group_id"] for row in depot_options(active_only=False)}
+        if user["role"] == "driver":
+            depot_id = (session.get("shift_profile") or {}).get("depot_id") or user["home_depot_id"]
+            mine = {group_of.get(depot_id)}
+        else:
+            mine = {group_of.get(row["depot_id"]) for row in query_all("SELECT depot_id FROM user_depots WHERE user_id = ?", (user["id"],))}
+        if not mine & set(notice["regions"]):
+            return None
+    return {"text": notice["app_text"], "id": notice["app_id"]}
+
+
 def render_page(title, body, **context):
     user = current_user()
     new_feedback = 0
@@ -2372,6 +2470,7 @@ def render_page(title, body, **context):
         body=render_template_string(body, **context),
         user=user,
         new_feedback=new_feedback,
+        app_notice=app_notice_for(user),
         push_key=app.config["VAPID_PUBLIC_KEY"] if push_enabled() else "",
     )
 
@@ -2478,6 +2577,7 @@ def login():
       <img src="{{ url_for('static', filename='quickdispatch-icon.svg') }}" alt="" style="width:88px;height:88px;margin:0 auto 18px;display:block;">
       <h1>QuickDispatch</h1>
       <p class="small">Non-urgent transport updates for Dispatch.</p>
+      {% if login_notice %}<div class="login-notice" role="note">{{ login_notice }}</div>{% endif %}
       <form method="post" style="text-align:left;">
         <div class="field"><label for="username">Driver number or username</label><input id="username" name="username" autocomplete="username" required autofocus></div>
         <div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
@@ -2488,7 +2588,7 @@ def login():
       <a class="btn ghost full" style="margin-top:12px;" href="{{ url_for('install_guide') }}">How to install the app</a>
     </section>
     """
-    return render_page("Login", body)
+    return render_page("Login", body, login_notice=login_notice())
 
 
 @app.route("/install")
@@ -5817,6 +5917,33 @@ def admin_dashboard():
       </div>
     </section>
 
+    <details class="panel notice-panel">
+      <summary>
+        <strong>Notices to users</strong>
+        <span class="status-badge {{ 'active' if notice.login_on else '' }}">Login screen: {{ 'On' if notice.login_on else 'Off' }}</span>
+        <span class="status-badge {{ 'active' if notice.app_on else '' }}">In the app: {{ 'On' if notice.app_on else 'Off' }}{% if notice.app_on and notice.regions %} · {{ groups_all|selectattr('id', 'in', notice.regions)|map(attribute='name')|join(', ') }}{% endif %}</span>
+      </summary>
+      <form method="post" action="{{ url_for('admin_save_notice') }}">
+        <div class="notice-where">
+          <div class="notice-box">
+            <h3>On the login screen</h3>
+            <label class="switch-row"><input type="checkbox" name="login_on" {% if notice.login_on %}checked{% endif %}> <span><strong>Show it</strong><small>Everyone opening the app sees it before logging in.</small></span></label>
+            <div class="field"><textarea name="login_text" maxlength="500" rows="3" aria-label="Login screen message" placeholder="Welcome to the testing team! Log in with your driver number.">{{ notice.login_text }}</textarea></div>
+          </div>
+          <div class="notice-box">
+            <h3>Once logged in</h3>
+            <label class="switch-row"><input type="checkbox" name="app_on" {% if notice.app_on %}checked{% endif %}> <span><strong>Show it</strong><small>A blue bar at the top of every page. People can hide it; it comes back if you change the message.</small></span></label>
+            <div class="field"><textarea name="app_text" maxlength="500" rows="3" aria-label="In-app message" placeholder="For now the app only works when Nick is dispatching. Anything urgent, phone Dispatch as usual.">{{ notice.app_text }}</textarea></div>
+            <div class="field"><label for="notice-audience">Who sees it</label><select id="notice-audience" name="audience"><option value="everyone" {% if notice.audience == 'everyone' %}selected{% endif %}>Everyone</option><option value="drivers" {% if notice.audience == 'drivers' %}selected{% endif %}>Drivers only</option></select></div>
+            <div class="field"><label>Only in these regions</label>
+              <div class="choice-tiles">{% for group in groups_all if group.active %}<label class="chip"><input type="checkbox" name="region" value="{{ group.id }}" style="width:auto;min-height:0;" {% if group.id in notice.regions %}checked{% endif %}> {{ group.name }}</label>{% endfor %}</div>
+              <small class="small">Tick none for all regions. Drivers get it if they're running from a depot in a ticked region today; depot staff if they look after one. Dispatch and admins always see it.</small></div>
+          </div>
+        </div>
+        <button class="btn" type="submit">Save notices</button>
+      </form>
+    </details>
+
     <nav class="admin-tabs" id="admin-tabs">
       <a href="#buttons" data-tab="buttons">Request buttons <span class="tab-count">{{ request_types|length }}</span></a>
       <a href="#users" data-tab="users">People {% if access_requests %}<span class="tab-count warn">{{ access_requests|length }} waiting</span>{% else %}<span class="tab-count">{{ users|length }}</span>{% endif %}</a>
@@ -6133,7 +6260,36 @@ def admin_dashboard():
         desk_profiles=desk_profile_options(active_only=False),
         pending_by_depot=pending_by_depot,
         access_requests=pending_access_requests(),
+        notice=get_notice(),
     )
+
+
+@app.route("/admin/notice", methods=["POST"])
+@roles_required("admin")
+def admin_save_notice():
+    form = request.form
+    notice = {
+        "login_text": form.get("login_text", "").strip()[:500],
+        "login_on": bool(form.get("login_on")),
+        "app_text": form.get("app_text", "").strip()[:500],
+        "app_on": bool(form.get("app_on")),
+        "audience": form.get("audience") if form.get("audience") in {"everyone", "drivers"} else "everyone",
+        "regions": [int(r) for r in form.getlist("region") if r.isdigit()],
+    }
+    save_notice(notice)
+    saved = get_notice()
+    parts = []
+    parts.append("Login screen message is " + ("on." if saved["login_on"] else "off."))
+    if saved["app_on"]:
+        names = [g["name"] for g in group_options(active_only=False) if g["id"] in saved["regions"]]
+        who = "drivers" if saved["audience"] == "drivers" else "everyone"
+        parts.append(f"In-app message is on for {who}" + (f" in {', '.join(names)}." if names else "."))
+    else:
+        parts.append("In-app message is off.")
+    if (notice["login_on"] and not notice["login_text"]) or (notice["app_on"] and not notice["app_text"]):
+        parts.append("An empty message stays off.")
+    flash(" ".join(parts))
+    return redirect(url_for("admin_dashboard"))
 
 
 def require_form_values(*names):

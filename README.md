@@ -99,6 +99,8 @@ Admin has three tabs:
 - **People**: anyone waiting for access (with **Approve** / **Decline**), then everyone else, with a search box and filters. **Add a person** asks for role, name, login and a temporary password (**Make one** suggests one).
 - **Regions & depots**: which region each depot belongs to, the regions dispatchers watch, and saved **Desks** (sets of regions).
 
+Above the tabs, **Notices to users** sets a message for the login screen and a separate one shown once logged in (optionally drivers only, and only in chosen regions). Each has its own on/off switch.
+
 ### Editing a request button
 
 One page with one **Save** button (Ctrl+S works too):

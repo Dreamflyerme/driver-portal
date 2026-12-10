@@ -1031,6 +1031,90 @@ class AdminButtonEditorTest(PortalTestCase):
         self.assertEqual(self.tile("CIPs")[0]["label"], "CIPs")
 
 
+class NoticeTest(PortalTestCase):
+    """Admins can put one message on the login screen and another inside the app."""
+
+    LOGIN = "Welcome to the testing team"
+    APP = "Only works when Nick is dispatching"
+
+    def client_for(self, username, password):
+        client = portal.app.test_client()
+        client.post("/login", data={"username": username, "password": password})
+        return client
+
+    def setUp(self):
+        super().setUp()
+        self.admin = self.client_for("admin", "admin123")
+        self.depots = {r["name"]: r for r in portal.depot_options(active_only=False)}
+
+    def set_notice(self, **form):
+        data = {"login_text": self.LOGIN, "app_text": self.APP, "audience": "everyone"}
+        data.update(form)
+        return self.admin.post("/admin/notice", data=data, follow_redirects=True).get_data(as_text=True)
+
+    def login_page(self):
+        return portal.app.test_client().get("/login").get_data(as_text=True)
+
+    def driver_on(self, depot_name):
+        driver = self.client_for("demo_driver", "driver123")
+        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depots[depot_name]["id"]})
+        return driver.get("/driver").get_data(as_text=True)
+
+    def dispatch_page(self):
+        return self.client_for("demo_dispatch", "dispatch123").get("/dispatch").get_data(as_text=True)
+
+    def test_off_by_default(self):
+        self.assertNotIn('class="login-notice"', self.login_page())
+        self.assertIn("Notices to users", self.admin.get("/admin").get_data(as_text=True))
+        self.assertNotIn('class="app-notice"', self.driver_on("Kauri"))
+
+    def test_two_separate_messages(self):
+        page = self.set_notice(login_on="on", app_on="on")
+        self.assertIn("Login screen message is on. In-app message is on for everyone.", page)
+        login = self.login_page()
+        self.assertIn(self.LOGIN, login)
+        self.assertNotIn(self.APP, login)
+        driver = self.driver_on("Kauri")
+        self.assertIn(self.APP, driver)
+        self.assertNotIn(self.LOGIN, driver)
+        self.assertIn(self.APP, self.dispatch_page())
+
+    def test_each_switches_off_on_its_own_and_text_is_kept(self):
+        self.set_notice(login_on="on")
+        self.assertIn(self.LOGIN, self.login_page())
+        self.assertNotIn('class="app-notice"', self.driver_on("Kauri"))
+        self.set_notice(app_on="on")
+        self.assertNotIn('class="login-notice"', self.login_page())
+        self.assertIn(self.APP, self.driver_on("Kauri"))
+        admin = self.admin.get("/admin").get_data(as_text=True)
+        self.assertIn(self.LOGIN, admin)  # kept for next time
+
+    def test_empty_message_stays_off(self):
+        page = self.set_notice(login_on="on", login_text="  ")
+        self.assertIn("An empty message stays off", page)
+        self.assertNotIn('class="login-notice"', self.login_page())
+
+    def test_drivers_only(self):
+        self.set_notice(app_on="on", audience="drivers")
+        self.assertIn(self.APP, self.driver_on("Kauri"))
+        self.assertNotIn('class="app-notice"', self.dispatch_page())
+
+    def test_only_chosen_regions(self):
+        clandeboye = self.depots["Clandeboye"]
+        other = next(d for d in self.depots.values() if d["group_id"] != clandeboye["group_id"])
+        page = self.set_notice(app_on="on", login_on="on", region=str(clandeboye["group_id"]))
+        self.assertIn(f"in {clandeboye['group_name']}.", page)
+        self.assertIn(self.APP, self.driver_on("Clandeboye"))
+        self.assertNotIn('class="app-notice"', self.driver_on(other["name"]))
+        self.assertIn(self.APP, self.dispatch_page())  # dispatch always sees it
+        self.assertIn(self.LOGIN, self.login_page())  # login screen isn't region-based
+
+    def test_only_admins_can_set_it(self):
+        dispatch = self.client_for("demo_dispatch", "dispatch123")
+        self.assertIn(dispatch.post("/admin/notice", data={"login_text": "x", "login_on": "on"}).status_code, {302, 403})
+        self.assertNotIn('class="login-notice"', self.login_page())
+
+
 class FeedbackTest(PortalTestCase):
     """Anyone logged in can send feedback; only admins can read it."""
 
