@@ -1,5 +1,14 @@
 # Change log
 
+## Push notifications
+
+- Drivers can turn on notifications and get one when dispatch replies (acknowledge, complete, or a reply comment). Internal dispatcher notes stay silent.
+- Dispatchers on a phone confirm the regions they're covering on a new "Start dispatching" screen, which remembers last time's choice. They're notified about new requests (and requests moved into) those regions until they tap Off duty or the time runs out (`DESK_HOURS`, default 14).
+- Dispatch board on a PC has a "PC notifications" on/off switch with its own region choice, which also switches itself off after `DESK_HOURS`.
+- If several dispatchers cover a region, all of them are notified. If nobody is on duty, nobody is notified; requests still appear on the board.
+- Logging out stops notifications on that device. Phones and browsers that are reset are removed automatically.
+- Needs `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` environment variables. Without them the app works as before, with no notifications.
+
 ## Phone app (installable web app)
 
 - QuickDispatch can be installed to the home screen on iPhone and Android and opens full screen with its own icon.

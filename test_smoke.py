@@ -245,11 +245,13 @@ class PhoneAppTest(PortalTestCase):
         data = manifest.get_json()
         self.assertEqual(data["display"], "standalone")
         for icon in data["icons"]:
-            self.assertEqual(self.client.get(icon["src"]).status_code, 200, icon["src"])
-        worker = self.client.get("/sw.js")
-        self.assertEqual(worker.status_code, 200)
-        self.assertIn("javascript", worker.headers["Content-Type"])
-        self.assertIn(b"No connection", self.client.get("/offline").data)
+            with self.client.get(icon["src"]) as response:
+                self.assertEqual(response.status_code, 200, icon["src"])
+        with self.client.get("/sw.js") as worker:
+            self.assertEqual(worker.status_code, 200)
+            self.assertIn("javascript", worker.headers["Content-Type"])
+        with self.client.get("/offline") as offline:
+            self.assertIn(b"No connection", offline.data)
         login_page = self.client.get("/login").data
         self.assertIn(b'rel="manifest"', login_page)
         self.assertIn(b'rel="apple-touch-icon"', login_page)
@@ -291,6 +293,132 @@ class PhoneAppTest(PortalTestCase):
         self.assertIn(b'class="row-more"', board)
         self.assertIn(b'id="queue-menu-note"', board)
         self.assertIn(b'id="dispatch-filters"', board)
+
+
+class PushNotificationTest(PortalTestCase):
+    """Who gets notified, and when."""
+
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        portal.app.config.update(
+            PUSH_SYNC=True,
+            PUSH_SENDER=lambda sub, payload: self.sent.append((sub["endpoint"], payload)),
+        )
+        self.group = {g["name"]: g["id"] for g in portal.group_options()}
+        self.depot = {d["name"]: d["id"] for d in portal.query_all("SELECT id, name FROM depots")}
+
+    def tearDown(self):
+        portal.app.config.pop("PUSH_SENDER", None)
+        portal.app.config.pop("PUSH_SYNC", None)
+        super().tearDown()
+
+    def device(self, client, endpoint, kind="phone"):
+        response = client.post(
+            "/push/subscribe",
+            json={"subscription": {"endpoint": endpoint, "keys": {"p256dh": "p", "auth": "a"}}, "device_kind": kind},
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def logged_in(self, username, password):
+        client = portal.app.test_client()
+        client.post("/login", data={"username": username, "password": password})
+        return client
+
+    def new_dispatcher(self, username):
+        admin = self.logged_in("admin", "admin123")
+        admin.post("/admin/users/create", data={"username": username, "display_name": username, "password": "temp123", "role": "dispatch"})
+        portal.execute("UPDATE users SET must_change_password = 0 WHERE username = ?", (username,))
+        return self.logged_in(username, "temp123")
+
+    def driver_sends(self, depot_name, label="Call Me Back"):
+        driver = self.logged_in("demo_driver", "driver123")
+        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depot[depot_name]})
+        rt = portal.query_one("SELECT id FROM request_types WHERE label = ?", (label,))
+        driver.post("/driver/request", data={"request_type_id": rt["id"]}, headers={"X-Requested-With": "fetch"})
+        return driver
+
+    def endpoints(self):
+        return sorted(e for e, _ in self.sent)
+
+    def test_only_on_duty_dispatchers_for_that_region(self):
+        one = self.logged_in("demo_dispatch", "dispatch123")
+        self.device(one, "https://push.example/one")
+        one.post("/dispatch/start", data={"group_id": [self.group["Clandeboye"]]})
+        two = self.new_dispatcher("dsp2")
+        self.device(two, "https://push.example/two")
+        two.post("/dispatch/start", data={"group_id": [self.group["Clandeboye"], self.group["Darfield"]]})
+        other = self.new_dispatcher("dsp3")
+        self.device(other, "https://push.example/other")
+        other.post("/dispatch/start", data={"group_id": [self.group["Darfield"]]})
+        idle = self.new_dispatcher("dsp4")
+        self.device(idle, "https://push.example/idle")  # notifications allowed but never started duty
+
+        self.driver_sends("Ashburton")  # Ashburton routes to the Clandeboye queue
+        self.assertEqual(self.endpoints(), ["https://push.example/one", "https://push.example/two"])
+        self.assertEqual(self.sent[0][1]["title"], "Call Me Back - Truck T42")
+
+    def test_off_duty_and_expired_get_nothing(self):
+        one = self.logged_in("demo_dispatch", "dispatch123")
+        self.device(one, "https://push.example/one")
+        one.post("/dispatch/start", data={"group_id": [self.group["Clandeboye"]]})
+        one.post("/dispatch/off-duty")
+        self.driver_sends("Clandeboye")
+        self.assertEqual(self.sent, [])
+
+        one.post("/dispatch/start", data={"group_id": [self.group["Clandeboye"]]})
+        portal.execute("UPDATE push_subscriptions SET duty_started_at = ?", ("2000-01-01T00:00:00Z",))
+        self.driver_sends("Clandeboye")
+        self.assertEqual(self.sent, [])
+
+    def test_pc_switch_on_and_off(self):
+        pc = self.logged_in("demo_dispatch", "dispatch123")
+        self.device(pc, "https://push.example/pc", kind="pc")
+        pc.post("/push/duty", json={"endpoint": "https://push.example/pc", "group_ids": [self.group["Clandeboye"]]})
+        status = pc.post("/push/status", json={"endpoint": "https://push.example/pc"}).get_json()
+        self.assertTrue(status["on_duty"])
+        self.assertEqual(status["groups"], ["Clandeboye"])
+        self.driver_sends("Clandeboye")
+        self.assertEqual(self.endpoints(), ["https://push.example/pc"])
+        pc.post("/push/duty", json={"endpoint": "https://push.example/pc", "off": True})
+        self.driver_sends("Clandeboye")
+        self.assertEqual(len(self.sent), 1)
+
+    def test_driver_notified_of_replies_not_internal_notes(self):
+        driver = self.driver_sends("Clandeboye")
+        self.device(driver, "https://push.example/driver")
+        req = portal.query_one("SELECT id FROM driver_requests")
+        dispatch = self.logged_in("demo_dispatch", "dispatch123")
+        dispatch.post(f"/dispatch/request/{req['id']}/note", data={"note": "internal only"})
+        self.assertEqual(self.sent, [])
+        dispatch.post(f"/dispatch/request/{req['id']}/acknowledge", data={"comment": "On it"})
+        self.assertEqual(self.sent, [("https://push.example/driver", self.sent[0][1])])
+        self.assertEqual(self.sent[0][1]["body"], "On it")
+
+    def test_logout_stops_notifications_on_that_device(self):
+        driver = self.driver_sends("Clandeboye")
+        self.device(driver, "https://push.example/driver")
+        driver.get("/logout")
+        self.assertIsNone(portal.query_one("SELECT id FROM push_subscriptions"))
+
+    def test_phone_board_shows_confirmed_regions(self):
+        one = self.logged_in("demo_dispatch", "dispatch123")
+        self.assertIn(b"Start dispatching", one.get("/dispatch/start").data)
+        one.post("/dispatch/start", data={"group_id": [self.group["Darfield"]]})
+        board = one.get("/dispatch").data
+        self.assertIn(b"On duty: Darfield", board)
+
+    def test_start_remembers_last_regions_after_off_duty(self):
+        one = self.logged_in("demo_dispatch", "dispatch123")
+        one.post("/dispatch/start", data={"group_id": [self.group["Darfield"]]})
+        one.post("/dispatch/off-duty")
+        page = one.get("/dispatch/start").get_data(as_text=True)
+        self.assertRegex(page, r'value="%d" checked' % self.group["Darfield"])
+
+    def test_start_needs_a_region(self):
+        one = self.logged_in("demo_dispatch", "dispatch123")
+        response = one.post("/dispatch/start", data={}, follow_redirects=True)
+        self.assertIn(b"Choose at least one region", response.data)
 
 class RestartPersistenceTest(PortalTestCase):
     """Data must survive an app restart now that the database is permanent."""

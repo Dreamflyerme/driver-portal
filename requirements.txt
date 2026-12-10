@@ -2,3 +2,4 @@ Flask==3.0.3
 gunicorn==22.0.0
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.4
+pywebpush==2.5.0

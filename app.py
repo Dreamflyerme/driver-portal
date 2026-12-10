@@ -24,6 +24,12 @@ from flask import (
 from werkzeug.security import check_password_hash, generate_password_hash
 from jinja2 import ChoiceLoader, DictLoader
 
+try:  # Push notifications are optional; the app works without them.
+    from pywebpush import WebPushException, webpush
+except ImportError:  # pragma: no cover
+    webpush = None
+from concurrent.futures import ThreadPoolExecutor
+
 try:  # Postgres support is optional so local SQLite development needs no extra setup.
     import psycopg
     from psycopg.rows import dict_row
@@ -54,6 +60,13 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = bool(os.environ.get("RENDER"))  # HTTPS-only cookie on Render
 # Shift details (truck, depot) are confirmed again once they are this old.
 app.config["SHIFT_HOURS"] = float(os.environ.get("SHIFT_HOURS", "14"))
+# Push notifications. Both keys come from Render's Environment Variables; without
+# them the app works exactly as before, just with no notifications.
+app.config["VAPID_PUBLIC_KEY"] = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+app.config["VAPID_PRIVATE_KEY"] = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+app.config["VAPID_SUBJECT"] = os.environ.get("VAPID_SUBJECT", "").strip()
+# A dispatcher's chosen regions (phone or PC notifications) switch off after this.
+app.config["DESK_HOURS"] = float(os.environ.get("DESK_HOURS", os.environ.get("SHIFT_HOURS", "14")))
 
 
 LEGACY_REQUEST_LABELS = [
@@ -240,6 +253,7 @@ TABLES_WITH_ID = {
     "driver_requests",
     "request_comments",
     "desk_profiles",
+    "push_subscriptions",
 }
 
 _INSERT_OR_IGNORE = re.compile(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", re.IGNORECASE)
@@ -517,6 +531,19 @@ def init_db():
                 desk_profile_id INTEGER NOT NULL REFERENCES desk_profiles(id) ON DELETE CASCADE,
                 dispatcher_group_id INTEGER NOT NULL REFERENCES dispatcher_groups(id) ON DELETE CASCADE,
                 PRIMARY KEY (desk_profile_id, dispatcher_group_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS push_subscriptions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                endpoint TEXT NOT NULL UNIQUE,
+                p256dh TEXT NOT NULL,
+                auth TEXT NOT NULL,
+                device_kind TEXT NOT NULL DEFAULT 'phone',
+                duty_group_ids TEXT,
+                duty_started_at TEXT,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS user_depots (
@@ -1168,6 +1195,64 @@ BASE_TEMPLATE = """
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="QuickDispatch">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <script>
+  // Shared phone/PC and notification helpers (QD = QuickDispatch).
+  window.QD = (function () {
+    const key = "{{ push_key }}";
+    const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    // A phone or tablet (touch screen) or the installed app counts as a phone.
+    const isPhone = standalone || window.matchMedia("(pointer: coarse)").matches;
+    if (isPhone) document.documentElement.classList.add("is-phone");
+    function keyBytes(base64) {
+      const padded = (base64 + "=".repeat((4 - base64.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+      return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+    }
+    function state() {
+      if (!key) return "off";                       // server has no keys yet
+      if (isIOS && !standalone) return "install";   // iPhone: only installed apps get notifications
+      if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return "unsupported";
+      if (Notification.permission === "denied") return "blocked";
+      return Notification.permission === "granted" ? "allowed" : "ask";
+    }
+    async function currentSubscription() {
+      if (!("serviceWorker" in navigator)) return null;
+      const reg = await navigator.serviceWorker.getRegistration();
+      return reg && reg.pushManager ? reg.pushManager.getSubscription() : null;
+    }
+    async function save(sub) {
+      await fetch("/push/subscribe", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({subscription: sub.toJSON(), device_kind: isPhone ? "phone" : "pc"})
+      });
+      return sub.endpoint;
+    }
+    // Ask permission (must be called from a tap/click) and register this device.
+    async function subscribe() {
+      const s = state();
+      if (s !== "ask" && s !== "allowed") return {error: s};
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") return {error: "blocked"};
+      const reg = await navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready);
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: keyBytes(key)});
+      return {endpoint: await save(sub)};
+    }
+    // Keep an existing registration linked to whoever is logged in now.
+    async function relink() {
+      if (state() !== "allowed") return null;
+      const sub = await currentSubscription();
+      return sub ? save(sub) : null;
+    }
+    const messages = {
+      off: "",
+      install: "To get notifications on iPhone, add QuickDispatch to your Home Screen first (Share, then Add to Home Screen) and open it from there.",
+      unsupported: "This browser can't show notifications.",
+      blocked: "Notifications are blocked for this site. Allow them in your phone or browser settings, then try again."
+    };
+    return {key, isPhone, isIOS, standalone, state, subscribe, relink, currentSubscription, messages};
+  })();
+  </script>
   <style>
     :root {
       --ink: #17202a;
@@ -1651,6 +1736,20 @@ BASE_TEMPLATE = """
   .install-banner .install-text strong{display:block;font-size:15px}
   .install-banner .install-close{background:none;border:0;font-size:22px;line-height:1;color:var(--muted);cursor:pointer;padding:4px 6px}
   .share-icon{display:inline-block;vertical-align:-3px;width:16px;height:16px}
+  html.is-phone .pc-only{display:none!important}
+  html:not(.is-phone) .phone-only{display:none!important}
+  .push-card{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+  .push-card .push-text{flex:1;min-width:200px;font-size:14px;line-height:1.4}
+  .push-card .push-text strong{display:block;font-size:15px}
+  .push-card.on{border-color:#a7f3d0;background:#ecfdf5}
+  .desk-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#0f172a;color:#fff;border-radius:10px;padding:12px 14px;margin-bottom:12px}
+  .desk-bar .desk-text{flex:1;min-width:180px;font-size:14px;line-height:1.4}
+  .desk-bar .desk-text strong{display:block;font-size:16px}
+  .desk-bar .btn{min-height:40px}
+  .region-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0}
+  .region-tile{display:flex;align-items:center;gap:10px;border:2px solid #cbd5e1;border-radius:10px;background:#fff;padding:14px;font-weight:800;font-size:17px;cursor:pointer;margin:0}
+  .region-tile input{width:22px;height:22px;min-height:0;margin:0;flex:none}
+  .region-tile:has(input:checked){border-color:var(--blue);background:#eff6ff}
   .pill-text{display:none}
   .row-more{border:1px solid var(--line);background:#fff;border-radius:999px;width:26px;height:22px;line-height:18px;padding:0;font-size:16px;font-weight:900;cursor:pointer;color:var(--ink)}
   .filter-panel > summary{list-style:none;display:none}
@@ -1743,6 +1842,7 @@ BASE_TEMPLATE = """
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('{{ url_for("service_worker") }}').catch(() => {}));
   }
+  {% if user %}window.addEventListener('load', () => { window.QD.relink().catch(() => {}); });{% endif %}
   const banner = document.getElementById('install-banner');
   if (!banner) return;
   const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
@@ -1808,6 +1908,7 @@ def render_page(title, body, **context):
         title=title,
         body=render_template_string(body, **context),
         user=current_user(),
+        push_key=app.config["VAPID_PUBLIC_KEY"] if push_enabled() else "",
     )
 
 
@@ -2230,6 +2331,13 @@ def change_password():
 
 @app.route("/logout")
 def logout():
+    endpoint = session.get("push_endpoint")
+    if endpoint and session.get("user_id"):
+        # Stop this phone/PC getting notifications meant for the person logging out.
+        execute(
+            "DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
+            (endpoint, session["user_id"]),
+        )
     session.clear()
     return redirect(url_for("login"))
 
@@ -2343,6 +2451,38 @@ def driver_home():
       </div>
       <div class="inline"><button id="driver-main-menu" class="btn ghost" type="button">Main Menu</button><a class="btn ghost" href="{{ url_for('driver_profile') }}">Shift details</a></div>
     </section>
+    <section class="push-card" id="driver-push" hidden>
+      <div class="push-text" id="driver-push-text"><strong>Get replies as notifications</strong>Know when dispatch acknowledges or completes your request, even with the app closed.</div>
+      <button class="btn" type="button" id="driver-push-button">Turn on</button>
+    </section>
+    <script>
+      (function () {
+        const card = document.getElementById("driver-push");
+        const text = document.getElementById("driver-push-text");
+        const button = document.getElementById("driver-push-button");
+        async function show() {
+          const state = QD.state();
+          if (state === "off") return;
+          card.hidden = false;
+          if (state === "allowed" && await QD.currentSubscription()) {
+            card.classList.add("on");
+            text.innerHTML = "<strong>Notifications on</strong>You'll get a notification when dispatch replies.";
+            button.hidden = true;
+          } else if (QD.messages[state]) {
+            text.innerHTML = "<strong>Notifications</strong>" + QD.messages[state];
+            button.hidden = true;
+          }
+        }
+        button.addEventListener("click", async () => {
+          button.disabled = true; button.textContent = "Turning on...";
+          const result = await QD.subscribe().catch(() => ({error: "unsupported"}));
+          button.disabled = false; button.textContent = "Turn on";
+          if (result.error) { text.innerHTML = "<strong>Notifications</strong>" + (QD.messages[result.error] || "Couldn't turn on notifications."); return; }
+          show();
+        });
+        show();
+      })();
+    </script>
     <div class="grid two driver-layout">
       <section class="panel driver-send-panel">
         <form id="request-form" method="post" action="{{ url_for('create_driver_request') }}">
@@ -2657,6 +2797,8 @@ def create_driver_request():
         ),
     )
 
+    notify_dispatchers_of_request(request_id)
+
     # The driver page submits with fetch(). Returning a redirect made the browser
     # follow it and treat any problem rendering the destination page as a failed
     # send, even though the database insert had already succeeded. Return a clear
@@ -2790,14 +2932,117 @@ def saved_dispatch_group_names(user_id):
     return [row["name"] for row in rows]
 
 
+def active_desk():
+    """The regions this phone's dispatcher confirmed, or None if not confirmed / expired."""
+    desk = session.get("desk")
+    if not desk or desk_expired(desk.get("started_at")):
+        return None
+    return desk
+
+
+def default_desk_group_ids(user):
+    desk = session.get("desk")
+    if desk and desk.get("group_ids"):
+        return [int(x) for x in desk["group_ids"]]
+    if session.get("last_desk_group_ids"):  # what they ticked last time
+        return [int(x) for x in session["last_desk_group_ids"]]
+    if user["default_desk_profile_id"]:
+        for profile in desk_profile_options():
+            if profile["id"] == user["default_desk_profile_id"]:
+                return [int(g["id"]) for g in profile["groups"]]
+    saved = set(saved_dispatch_group_names(user["id"]))
+    return [g["id"] for g in group_options() if g["name"] in saved]
+
+
+@app.route("/dispatch/start", methods=["GET", "POST"])
+@roles_required("dispatch", "admin")
+def dispatch_start():
+    """Phone dispatchers confirm which regions they are covering this shift."""
+    user = current_user()
+    if request.method == "POST":
+        group_ids = valid_group_ids(request.form.getlist("group_id"))
+        if not group_ids:
+            flash("Choose at least one region.")
+            return redirect(url_for("dispatch_start"))
+        session["desk"] = {"group_ids": group_ids, "started_at": now_iso()}
+        session["last_desk_group_ids"] = group_ids
+        endpoint = request.form.get("endpoint") or session.get("push_endpoint")
+        set_subscription_duty(user["id"], endpoint, group_ids)
+        return redirect(url_for("dispatch_dashboard"))
+    expired = bool(session.get("desk")) and not active_desk()
+    body = """
+    <section class="hero"><div>
+      <h1>Start dispatching</h1>
+      <p>Choose the regions you're covering. You'll get notifications for new requests in these regions until you tap Off duty, or for {{ hours }} hours.</p>
+    </div></section>
+    {% if expired %}<div class="flash">Your last session has ended. Confirm your regions to carry on.</div>{% endif %}
+    <section class="panel" style="max-width:640px;">
+      <form method="post" id="desk-form">
+        <input type="hidden" name="endpoint" id="desk-endpoint">
+        <div class="region-tiles">
+          {% for group in groups %}
+            <label class="region-tile"><input type="checkbox" name="group_id" value="{{ group.id }}" {% if group.id in selected %}checked{% endif %}> {{ group.name }}</label>
+          {% endfor %}
+        </div>
+        <p class="small" id="desk-push-note"></p>
+        <button class="btn full" type="submit" id="desk-start" style="min-height:58px;font-size:18px;">Start</button>
+      </form>
+    </section>
+    <script>
+      (function () {
+        const form = document.getElementById("desk-form");
+        const note = document.getElementById("desk-push-note");
+        const state = QD.state();
+        if (QD.messages[state]) note.textContent = QD.messages[state];
+        let submitting = false;
+        form.addEventListener("submit", async (event) => {
+          if (submitting) return;
+          event.preventDefault();
+          if (!form.querySelector("input[name=group_id]:checked")) { note.textContent = "Choose at least one region."; return; }
+          const button = document.getElementById("desk-start");
+          button.disabled = true; button.textContent = "Starting...";
+          // Asking here, on the tap, is what lets iPhone and Android show the permission prompt.
+          const result = await QD.subscribe().catch(() => ({error: "unsupported"}));
+          if (result.endpoint) document.getElementById("desk-endpoint").value = result.endpoint;
+          submitting = true;
+          form.submit();
+        });
+      })();
+    </script>
+    """
+    return render_page(
+        "Start dispatching",
+        body,
+        groups=group_options(),
+        selected=default_desk_group_ids(user),
+        expired=expired,
+        hours=int(app.config["DESK_HOURS"]) if app.config["DESK_HOURS"] == int(app.config["DESK_HOURS"]) else app.config["DESK_HOURS"],
+    )
+
+
+@app.route("/dispatch/off-duty", methods=["POST"])
+@roles_required("dispatch", "admin")
+def dispatch_off_duty():
+    session.pop("desk", None)
+    endpoint = request.form.get("endpoint") or session.get("push_endpoint")
+    set_subscription_duty(current_user()["id"], endpoint, None)
+    flash("You're off duty. Notifications are off on this phone.")
+    return redirect(url_for("dispatch_start"))
+
+
 @app.route("/dispatch")
 @roles_required("dispatch", "admin")
 def dispatch_dashboard():
     user = current_user()
+    desk = active_desk()
     profile_id = request.args.get("profile_id", "")
     if not profile_id and user["role"] == "dispatch" and user["default_desk_profile_id"]:
         profile_id = str(user["default_desk_profile_id"]).strip()
     selected_group_ids = request.args.getlist("group_id")
+    if desk and not selected_group_ids and not request.args.get("profile_id"):
+        # Phone dispatcher on duty: show the regions they confirmed.
+        selected_group_ids = [str(x) for x in desk["group_ids"]]
+        profile_id = ""
     selected_group_names = []
     if selected_group_ids:
         placeholders = ",".join("?" for _ in selected_group_ids)
@@ -2934,6 +3179,97 @@ def dispatch_dashboard():
         </table>
       </div>
     {% endmacro %}
+    <section class="desk-bar phone-only" id="desk-bar">
+      <div class="desk-text">
+        {% if desk %}
+          <strong>On duty: {{ desk_names|join(', ') }}</strong><span id="desk-push-state">Notifications until {{ desk_until }}</span>
+        {% else %}
+          <strong>Not on duty</strong>
+        {% endif %}
+      </div>
+      <a class="btn ghost" href="{{ url_for('dispatch_start') }}">Change</a>
+      <form method="post" action="{{ url_for('dispatch_off_duty') }}"><button class="btn red" type="submit">Off duty</button></form>
+    </section>
+    {% if desk %}
+    <script>
+      (async function () {
+        if (!QD.isPhone) return;
+        const label = document.getElementById("desk-push-state");
+        const state = QD.state();
+        const sub = state === "allowed" ? await QD.currentSubscription() : null;
+        if (!sub) label.textContent = state === "install" ? "Notifications need the app installed (Share, Add to Home Screen)." : "Notifications are off on this phone - you'll only see requests here.";
+      })();
+    </script>
+    {% endif %}
+    {% if push_on %}
+    <section class="push-card pc-only" id="pc-push">
+      <div class="push-text" id="pc-push-text"><strong>PC notifications: off</strong>Get a pop-up on this computer when a new request arrives.</div>
+      <button class="btn" type="button" id="pc-push-on">Turn on</button>
+      <button class="btn ghost" type="button" id="pc-push-off" hidden>Turn off</button>
+    </section>
+    <div class="modal-backdrop" id="pc-push-modal">
+      <div class="modal">
+        <div class="item-head"><h2>PC notifications</h2><button class="btn ghost" type="button" id="pc-push-cancel">Cancel</button></div>
+        <p>Which regions should this computer notify you about? Notifications switch off by themselves after {{ desk_hours }} hours.</p>
+        <div class="region-tiles" id="pc-push-regions">
+          {% for group in groups %}
+            <label class="region-tile"><input type="checkbox" value="{{ group.id }}" {% if group.id in desk_defaults %}checked{% endif %}> {{ group.name }}</label>
+          {% endfor %}
+        </div>
+        <p class="small" id="pc-push-note"></p>
+        <button class="btn full" type="button" id="pc-push-confirm">Turn on notifications</button>
+      </div>
+    </div>
+    <script>
+      (function () {
+        if (QD.isPhone) return;
+        const text = document.getElementById("pc-push-text");
+        const on = document.getElementById("pc-push-on");
+        const off = document.getElementById("pc-push-off");
+        const modal = document.getElementById("pc-push-modal");
+        const note = document.getElementById("pc-push-note");
+        const post = (url, data) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)}).then((r) => r.json());
+        const escape = (v) => String(v).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+        async function refresh() {
+          const state = QD.state();
+          if (state === "unsupported" || state === "blocked") {
+            text.innerHTML = "<strong>PC notifications: off</strong>" + QD.messages[state]; on.hidden = true; off.hidden = true; return;
+          }
+          const sub = await QD.currentSubscription();
+          const status = sub ? await post("/push/status", {endpoint: sub.endpoint}) : {on_duty: false};
+          if (status.on_duty) {
+            text.innerHTML = "<strong>PC notifications: on</strong>" + escape(status.groups.join(", ")) + " - until " + escape(status.until);
+            on.hidden = true; off.hidden = false;
+          } else {
+            text.innerHTML = "<strong>PC notifications: off</strong>Get a pop-up on this computer when a new request arrives.";
+            on.hidden = false; off.hidden = true;
+          }
+        }
+        on.addEventListener("click", () => { note.textContent = ""; modal.style.display = "flex"; });
+        document.getElementById("pc-push-cancel").addEventListener("click", () => { modal.style.display = "none"; });
+        document.getElementById("pc-push-confirm").addEventListener("click", async () => {
+          const ids = [...document.querySelectorAll("#pc-push-regions input:checked")].map((i) => Number(i.value));
+          if (!ids.length) { note.textContent = "Choose at least one region."; return; }
+          const result = await QD.subscribe().catch(() => ({error: "unsupported"}));
+          if (result.error) { note.textContent = QD.messages[result.error] || "Couldn't turn on notifications."; return; }
+          await post("/push/duty", {endpoint: result.endpoint, group_ids: ids});
+          modal.style.display = "none";
+          refresh();
+        });
+        off.addEventListener("click", async () => {
+          const sub = await QD.currentSubscription();
+          if (sub) await post("/push/duty", {endpoint: sub.endpoint, off: true});
+          refresh();
+        });
+        refresh();
+        setInterval(refresh, 60000);  // shows "off" once the shift time runs out
+      })();
+    </script>
+    {% endif %}
+    <script>
+      // Phones must confirm their regions before using the board.
+      if (QD.isPhone && !{{ 'true' if desk else 'false' }}) window.location.replace("{{ url_for('dispatch_start') }}");
+    </script>
     <section class="dispatch-tools">
       <div class="inline" style="justify-content: space-between; align-items: flex-start;">
         <div>
@@ -2989,7 +3325,7 @@ def dispatch_dashboard():
         <button id="multi-select-cancel" class="btn ghost" type="button">Cancel</button>
       </form>
       {% if user.role == 'dispatch' %}
-        <form method="post" action="{{ url_for('save_dispatch_preferences') }}" style="margin-top: 10px;">
+        <form class="pc-only" method="post" action="{{ url_for('save_dispatch_preferences') }}" style="margin-top: 10px;">
           <div class="inline">
             {% for group in groups %}
               <label class="chip">
@@ -3211,6 +3547,12 @@ def dispatch_dashboard():
         done_requests=done_requests,
         visible_requests=visible_requests,
         user=user,
+        desk=desk,
+        desk_names=[g["name"] for g in group_options() if desk and g["id"] in desk["group_ids"]],
+        desk_until=desk_expires_at(desk["started_at"]) if desk else "",
+        desk_defaults=default_desk_group_ids(user),
+        desk_hours=int(app.config["DESK_HOURS"]) if app.config["DESK_HOURS"] == int(app.config["DESK_HOURS"]) else app.config["DESK_HOURS"],
+        push_on=push_enabled(),
     )
     body = """
     <section class="hero">
@@ -3380,6 +3722,7 @@ def reassign_request(request_id):
             f"Queue changed from {item['dispatcher_group_name'] or 'Unassigned'} to {group['name']}.",
             visible_to_driver=False,
         )
+        notify_dispatchers_of_request(request_id)  # tell whoever covers the new queue
     flash(f"Request #{request_id} moved to {group['name']}.")
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
@@ -3466,6 +3809,265 @@ def add_request_comment(request_id, body, visible_to_driver=True):
             now_iso(),
         ),
     )
+    if visible_to_driver:
+        notify_driver_of_reply(request_id, comment)
+
+
+# ---------------------------------------------------------------------------
+# Push notifications
+#
+# Phones and PCs that switch notifications on register a "subscription" with
+# the server. Drivers are notified when dispatch replies to them. Dispatchers
+# are notified about new requests only for the regions they confirmed they are
+# covering, and only until that choice expires (DESK_HOURS).
+# ---------------------------------------------------------------------------
+
+_push_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="push")
+
+
+def push_enabled():
+    return bool(webpush and app.config.get("VAPID_PUBLIC_KEY") and app.config.get("VAPID_PRIVATE_KEY"))
+
+
+def push_subject():
+    if app.config.get("VAPID_SUBJECT"):
+        return app.config["VAPID_SUBJECT"]
+    host = os.environ.get("RENDER_EXTERNAL_HOSTNAME")
+    return f"https://{host}" if host else "https://quickdispatch.example.com"
+
+
+def desk_expired(started_at):
+    started = parse_iso(started_at)
+    if not started:
+        return True
+    return datetime.now(timezone.utc) - started > timedelta(hours=app.config["DESK_HOURS"])
+
+
+def desk_expires_at(started_at):
+    started = parse_iso(started_at)
+    if not started:
+        return ""
+    return format_local_datetime(
+        (started + timedelta(hours=app.config["DESK_HOURS"])).isoformat().replace("+00:00", "Z")
+    )
+
+
+def deliver_push(subscription, payload):
+    """Send one notification. Runs in a background thread so pages stay fast."""
+    sender = app.config.get("PUSH_SENDER")  # tests swap in a fake sender
+    if sender:
+        sender(subscription, payload)
+        return
+    try:
+        webpush(
+            subscription_info={
+                "endpoint": subscription["endpoint"],
+                "keys": {"p256dh": subscription["p256dh"], "auth": subscription["auth"]},
+            },
+            data=json.dumps(payload),
+            vapid_private_key=app.config["VAPID_PRIVATE_KEY"],
+            vapid_claims={"sub": push_subject()},
+            ttl=4 * 3600,
+            headers={"Urgency": "high"},
+            timeout=10,
+        )
+        execute("UPDATE push_subscriptions SET last_used_at = ? WHERE id = ?", (now_iso(), subscription["id"]))
+    except WebPushException as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status in (404, 410):  # the phone/browser unsubscribed or was reset
+            execute("DELETE FROM push_subscriptions WHERE id = ?", (subscription["id"],))
+        else:
+            print(f"Push failed ({status}): {exc}", file=sys.stderr, flush=True)
+    except Exception as exc:  # never let a notification problem break the app
+        print(f"Push failed: {exc}", file=sys.stderr, flush=True)
+
+
+def send_push(subscriptions, payload):
+    if not push_enabled() and not app.config.get("PUSH_SENDER"):
+        return
+    for subscription in subscriptions:
+        sub = dict(subscription)
+        if app.config.get("PUSH_SYNC"):
+            deliver_push(sub, payload)
+        else:
+            _push_executor.submit(deliver_push, sub, payload)
+
+
+def on_duty_subscriptions(group_name):
+    """Dispatcher devices currently covering this queue (all on-duty ones if unassigned)."""
+    group = query_one("SELECT id FROM dispatcher_groups WHERE name = ?", (group_name,)) if group_name else None
+    rows = query_all(
+        """
+        SELECT s.*
+        FROM push_subscriptions s
+        JOIN users u ON u.id = s.user_id
+        WHERE u.active = 1 AND u.role IN ('dispatch', 'admin') AND s.duty_started_at IS NOT NULL
+        """
+    )
+    matches = []
+    for row in rows:
+        if desk_expired(row["duty_started_at"]):
+            continue
+        try:
+            group_ids = {int(x) for x in json.loads(row["duty_group_ids"] or "[]")}
+        except (ValueError, TypeError):
+            group_ids = set()
+        if group is None or group["id"] in group_ids:
+            matches.append(row)
+    return matches
+
+
+def notify_dispatchers_of_request(request_id):
+    item = query_one("SELECT * FROM driver_requests WHERE id = ?", (request_id,))
+    if not item:
+        return
+    title = f"{item['request_type_label']} - Truck {item['truck_number']}"
+    body = f"{item['driver_name']} - {item['depot_name']}"
+    if item["supply_number"]:
+        body += f" - Supply {item['supply_number']}"
+    if item["note"]:
+        body += f"\n{item['note']}"
+    send_push(
+        on_duty_subscriptions(item["dispatcher_group_name"]),
+        {"title": title, "body": body, "url": url_for("dispatch_dashboard"), "tag": f"request-{request_id}"},
+    )
+
+
+def notify_driver_of_reply(request_id, message):
+    item = query_one(
+        "SELECT driver_user_id, request_type_label FROM driver_requests WHERE id = ?", (request_id,)
+    )
+    if not item or not item["driver_user_id"]:
+        return
+    subscriptions = query_all(
+        "SELECT * FROM push_subscriptions WHERE user_id = ?", (item["driver_user_id"],)
+    )
+    send_push(
+        subscriptions,
+        {
+            "title": f"Dispatch: {item['request_type_label']}",
+            "body": message,
+            "url": url_for("driver_home"),
+            "tag": f"reply-{request_id}",
+        },
+    )
+
+
+def save_push_subscription(user_id, data, device_kind):
+    endpoint = (data or {}).get("endpoint", "")
+    keys = (data or {}).get("keys") or {}
+    if not endpoint.startswith("https://") or not keys.get("p256dh") or not keys.get("auth"):
+        return None
+    device_kind = "pc" if device_kind == "pc" else "phone"
+    existing = query_one("SELECT id, user_id FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
+    if existing:
+        if existing["user_id"] != user_id:
+            # Same phone, different person logged in: start fresh with no regions.
+            execute(
+                "UPDATE push_subscriptions SET user_id = ?, p256dh = ?, auth = ?, device_kind = ?, "
+                "duty_group_ids = NULL, duty_started_at = NULL WHERE id = ?",
+                (user_id, keys["p256dh"], keys["auth"], device_kind, existing["id"]),
+            )
+        else:
+            execute(
+                "UPDATE push_subscriptions SET p256dh = ?, auth = ?, device_kind = ? WHERE id = ?",
+                (keys["p256dh"], keys["auth"], device_kind, existing["id"]),
+            )
+    else:
+        execute(
+            "INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, device_kind, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, endpoint, keys["p256dh"], keys["auth"], device_kind, now_iso()),
+        )
+    session["push_endpoint"] = endpoint
+    return endpoint
+
+
+def set_subscription_duty(user_id, endpoint, group_ids):
+    """group_ids=None switches this device off duty."""
+    if not endpoint:
+        return
+    if group_ids is None:
+        execute(
+            "UPDATE push_subscriptions SET duty_group_ids = NULL, duty_started_at = NULL "
+            "WHERE endpoint = ? AND user_id = ?",
+            (endpoint, user_id),
+        )
+    else:
+        execute(
+            "UPDATE push_subscriptions SET duty_group_ids = ?, duty_started_at = ? "
+            "WHERE endpoint = ? AND user_id = ?",
+            (json.dumps(sorted(group_ids)), now_iso(), endpoint, user_id),
+        )
+
+
+def valid_group_ids(raw_ids):
+    ids = {int(x) for x in raw_ids if str(x).isdigit()}
+    if not ids:
+        return []
+    active = {row["id"] for row in query_all("SELECT id FROM dispatcher_groups WHERE active = 1")}
+    return sorted(ids & active)
+
+
+@app.route("/push/subscribe", methods=["POST"])
+@login_required
+def push_subscribe():
+    data = request.get_json(silent=True) or {}
+    endpoint = save_push_subscription(current_user()["id"], data.get("subscription"), data.get("device_kind"))
+    if not endpoint:
+        return jsonify(ok=False, error="Invalid subscription"), 400
+    return jsonify(ok=True)
+
+
+@app.route("/push/unsubscribe", methods=["POST"])
+@login_required
+def push_unsubscribe():
+    endpoint = (request.get_json(silent=True) or {}).get("endpoint", "")
+    execute(
+        "DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
+        (endpoint, current_user()["id"]),
+    )
+    return jsonify(ok=True)
+
+
+@app.route("/push/status", methods=["POST"])
+@login_required
+def push_status():
+    endpoint = (request.get_json(silent=True) or {}).get("endpoint", "")
+    row = query_one(
+        "SELECT duty_group_ids, duty_started_at FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
+        (endpoint, current_user()["id"]),
+    )
+    if not row:
+        return jsonify(ok=True, subscribed=False, on_duty=False)
+    on_duty = bool(row["duty_started_at"]) and not desk_expired(row["duty_started_at"])
+    names = []
+    if on_duty:
+        ids = json.loads(row["duty_group_ids"] or "[]")
+        names = [g["name"] for g in group_options() if g["id"] in ids]
+    return jsonify(
+        ok=True,
+        subscribed=True,
+        on_duty=on_duty,
+        groups=names,
+        until=desk_expires_at(row["duty_started_at"]) if on_duty else "",
+    )
+
+
+@app.route("/push/duty", methods=["POST"])
+@roles_required("dispatch", "admin")
+def push_duty():
+    """PC notifications switch: on for chosen regions, or off."""
+    data = request.get_json(silent=True) or {}
+    endpoint = data.get("endpoint", "")
+    if data.get("off"):
+        set_subscription_duty(current_user()["id"], endpoint, None)
+        return jsonify(ok=True)
+    group_ids = valid_group_ids(data.get("group_ids") or [])
+    if not group_ids:
+        return jsonify(ok=False, error="Choose at least one region."), 400
+    set_subscription_duty(current_user()["id"], endpoint, group_ids)
+    return jsonify(ok=True)
 
 
 def request_receipt_mode(request_id):

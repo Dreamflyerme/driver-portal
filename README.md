@@ -41,7 +41,7 @@ QuickDispatch is an installable web app. There is no app store download.
 - **iPhone:** open the site in Safari, tap the Share button, then **Add to Home Screen**.
 - **Android:** open the site in Chrome and tap **Install** on the banner, or use the menu > **Install app**.
 
-It then opens from its home-screen icon like a normal app. Logins last 30 days (`LOGIN_DAYS` setting). Drivers confirm their truck and depot again after 14 hours (`SHIFT_HOURS` setting).
+It then opens from its home-screen icon like a normal app. Notifications on iPhone need iOS 16.4 or newer and only work in the home-screen app, not in Safari. Logins last 30 days (`LOGIN_DAYS` setting). Drivers confirm their truck and depot again after 14 hours (`SHIFT_HOURS` setting).
 
 ## Data
 
@@ -65,6 +65,8 @@ Render settings for this app:
 - Environment variables:
   - `SECRET_KEY`: a long random value.
   - `DATABASE_URL`: the Postgres connection string. Leave it unset to fall back to the temporary SQLite starter database.
+  - `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`: the key pair for push notifications. Without them, notifications are switched off. Keep the private key secret.
+  - Optional: `DESK_HOURS` (how long a dispatcher's regions stay on, default 14), `SHIFT_HOURS` (driver shift length, default 14), `LOGIN_DAYS` (default 30).
 
 After the first deploy with a new `DATABASE_URL`, log in and change the admin and demo passwords. With Postgres, those changes now stick.
 
