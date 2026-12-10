@@ -15,7 +15,7 @@ python app.py
 
 Open `http://127.0.0.1:5000`.
 
-On first run the app creates an admin account and demo driver/dispatch accounts. Ask the project owner for the starting logins, and change every default password straight away.
+On first run the app creates an admin account and demo driver/dispatch accounts. Their starting passwords are in the public code, so the live site (on Render) refuses them: change them first, or see LOOKING_AFTER_IT.md for setting up a brand-new database.
 
 ## Roles
 
@@ -78,39 +78,14 @@ python -m unittest test_smoke
 
 To run the same tests against Postgres, point `TEST_DATABASE_URL` at a throwaway database. The tests wipe it.
 
-Do not upload `.venv`, `__pycache__`, `.env`, or extra local database backups.
+## Updating the app
 
-## Git upload checklist
+Changes to the `main` branch on GitHub deploy to Render automatically. Run the tests before pushing. Never put passwords, the Neon connection string or `VAPID_PRIVATE_KEY` in the repository: they belong in Render's Environment Variables only. `.gitignore` keeps local files such as `.venv/`, `.env` and test databases out of Git.
 
-Upload these files and folders:
+## Guides
 
-- `app.py`
-- `requirements.txt`
-- `Procfile`
-- `render.yaml`
-- `README.md`
-- `.gitignore`
-- `test_smoke.py`
-- `data/driver_portal.sqlite3`
-- `static/` (icons, offline page and service worker)
-
-Do not upload:
-
-- `.venv/`
-- `__pycache__/`
-- `.env`
-- Any extra `*.sqlite`, `*.sqlite3`, or `*.db` files other than `data/driver_portal.sqlite3`
-
-If using Git from a terminal:
-
-```powershell
-git init
-git add app.py requirements.txt Procfile render.yaml README.md .gitignore test_smoke.py data/driver_portal.sqlite3
-git commit -m "Deploy QuickDispatch"
-git branch -M main
-git remote add origin https://github.com/YOUR-USERNAME/YOUR-REPO.git
-git push -u origin main
-```
+- **Drivers and dispatchers:** the install guide is built into the app at `/install` (for example `https://driver-portal.onrender.com/install`). Text that link to new drivers. The login page links to it too.
+- **Owner:** [LOOKING_AFTER_IT.md](LOOKING_AFTER_IT.md) covers the free services, settings, and what to do when something goes wrong.
 
 ## Refined driver flow editor
 

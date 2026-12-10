@@ -1,5 +1,12 @@
 # Change log
 
+## Tidy-up and handover
+
+- New install guide inside the app at `/install`, linked from the login page, for texting to new drivers.
+- New `LOOKING_AFTER_IT.md` owner guide: the free services, secret settings, making changes, and fixes for common problems.
+- The live site refuses the starting passwords for `admin`, `demo_driver` and `demo_dispatch`, because they're written in the public code. `ALLOW_DEFAULT_PASSWORDS=1` lifts this briefly when setting up a brand-new database.
+- Removed unused leftovers: `config.json` and the old one-off hotfix test notes. Added `.gitignore`. README brought up to date.
+
 ## Keep-awake ping
 
 - New `/health` page answers "ok" without touching the database. cron-job.org visits it every 10 minutes so Render's free plan doesn't put the app to sleep (it sleeps after 15 minutes with no visitors, and the first visit after that is slow and can miss notifications).

@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets: these belong in Render's Environment Variables, never in Git
+.env
+*KEEP-PRIVATE*
+
+# Local databases (data/driver_portal.sqlite3 is the committed starter and is kept)
+*.sqlite
+*.sqlite3
+*.db
+!data/driver_portal.sqlite3

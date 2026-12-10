@@ -423,6 +423,40 @@ class PushNotificationTest(PortalTestCase):
         self.assertIn(b"Choose at least one region", response.data)
 
 
+
+class DefaultPasswordGuardTest(PortalTestCase):
+    def tearDown(self):
+        portal.app.config.pop("BLOCK_DEFAULT_PASSWORDS", None)
+        super().tearDown()
+
+    def test_live_site_refuses_public_starting_passwords(self):
+        portal.app.config["BLOCK_DEFAULT_PASSWORDS"] = True
+        client = portal.app.test_client()
+        for username, password in portal.DEFAULT_PASSWORDS.items():
+            page = client.post("/login", data={"username": username, "password": password}, follow_redirects=True).data
+            self.assertIn(b"still has its starting password", page, username)
+        with client.session_transaction() as sess:
+            self.assertNotIn("user_id", sess)
+
+    def test_changed_password_still_works_on_live_site(self):
+        portal.execute("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE username = 'demo_dispatch'",
+                       (portal.generate_password_hash("a-new-password"),))
+        portal.app.config["BLOCK_DEFAULT_PASSWORDS"] = True
+        client = portal.app.test_client()
+        client.post("/login", data={"username": "demo_dispatch", "password": "a-new-password"})
+        with client.session_transaction() as sess:
+            self.assertIn("user_id", sess)
+
+
+class InstallGuideTest(PortalTestCase):
+    def test_install_guide_is_public_and_linked_from_login(self):
+        client = portal.app.test_client()
+        page = client.get("/install")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Add to Home Screen", page.data)
+        self.assertIn(b"Install app", page.data)
+        self.assertIn(b'href="/install"', client.get("/login").data)
+
 class HealthCheckTest(unittest.TestCase):
     def test_health_page_is_quick_and_skips_the_database(self):
         calls = []

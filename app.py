@@ -58,6 +58,10 @@ app.config["PORTAL_TIMEZONE"] = os.environ.get("PORTAL_TIMEZONE", "Pacific/Auckl
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=int(os.environ.get("LOGIN_DAYS", "30")))
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = bool(os.environ.get("RENDER"))  # HTTPS-only cookie on Render
+# The starting accounts' passwords are written in this public code, so the live site
+# refuses them. Set ALLOW_DEFAULT_PASSWORDS=1 briefly only to set up a brand-new database.
+app.config["BLOCK_DEFAULT_PASSWORDS"] = bool(os.environ.get("RENDER")) and os.environ.get("ALLOW_DEFAULT_PASSWORDS") != "1"
+DEFAULT_PASSWORDS = {"admin": "admin123", "demo_driver": "driver123", "demo_dispatch": "dispatch123"}
 # Shift details (truck, depot) are confirmed again once they are this old.
 app.config["SHIFT_HOURS"] = float(os.environ.get("SHIFT_HOURS", "14"))
 # Push notifications. Both keys come from Render's Environment Variables; without
@@ -2040,7 +2044,14 @@ def login():
         password = request.form.get("password", "")
         user = query_one("SELECT * FROM users WHERE username = ?", (username,))
         valid_password = bool(user and check_password_hash(user["password_hash"], password))
-        if user and valid_password and user["access_status"] == "pending":
+        public_default = (
+            app.config.get("BLOCK_DEFAULT_PASSWORDS")
+            and valid_password
+            and DEFAULT_PASSWORDS.get(user["username"]) == password
+        )
+        if public_default:
+            flash("This account still has its starting password, which isn't safe to use on the live site. Ask your admin to reset it.")
+        elif user and valid_password and user["access_status"] == "pending":
             flash("Your account is awaiting approval from your transport depot.")
         elif user and valid_password and user["access_status"] == "rejected":
             flash("Your access request was not approved. Contact your transport depot for assistance.")
@@ -2072,9 +2083,57 @@ def login():
       </form>
       <details style="margin-top:12px;text-align:left;"><summary class="btn ghost full" style="list-style:none;text-align:center;">Forgot password?</summary><p class="small" style="margin-top:10px;">Contact your transport depot to have your password reset.</p></details>
       <a class="btn ghost full" style="margin-top:12px;" href="{{ url_for('request_access') }}">Request access</a>
+      <a class="btn ghost full" style="margin-top:12px;" href="{{ url_for('install_guide') }}">How to install the app</a>
     </section>
     """
     return render_page("Login", body)
+
+
+@app.route("/install")
+def install_guide():
+    # A page anyone can open, so the link can be texted to new drivers.
+    body = """
+    <section class="panel install-guide" style="max-width:640px;margin:24px auto;">
+      <img src="{{ url_for('static', filename='quickdispatch-icon.svg') }}" alt="" style="width:64px;height:64px;display:block;margin-bottom:12px;">
+      <h1>Install QuickDispatch</h1>
+      <p>QuickDispatch is a web app: you add it to your phone's home screen from the browser. There's nothing to download from an app store, and it's free.</p>
+      <p class="small">Only send messages while you're stopped.</p>
+
+      <h2>Android</h2>
+      <ol>
+        <li>Open <strong>{{ site }}</strong> in <strong>Chrome</strong>.</li>
+        <li>Tap <strong>Install</strong> on the banner. No banner? Tap the <strong>⋮</strong> menu, then <strong>Install app</strong> (or <strong>Add to Home screen</strong>).</li>
+        <li>Open QuickDispatch from the new icon on your home screen.</li>
+      </ol>
+
+      <h2>iPhone</h2>
+      <ol>
+        <li>Open <strong>{{ site }}</strong> in <strong>Safari</strong> (not Chrome).</li>
+        <li>Tap the <strong>Share</strong> button (the square with an arrow), then <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+        <li>Open QuickDispatch from the new icon. Notifications only work when it's opened from the icon, and need iOS 16.4 or newer.</li>
+      </ol>
+
+      <h2>First login</h2>
+      <ul>
+        <li><strong>New driver?</strong> Tap <strong>Request access</strong> on the login screen and enter your driver number, name, home depot and a password. Your depot approves it, then you log in with your driver number.</li>
+        <li>Each shift, confirm your truck and depot. The app asks again after 14 hours.</li>
+        <li>You stay logged in for 30 days on your phone.</li>
+      </ul>
+
+      <h2>Notifications</h2>
+      <ul>
+        <li><strong>Drivers:</strong> tap <strong>Turn on</strong> in the Notifications box and choose <strong>Allow</strong>. You'll get a notification when Dispatch replies.</li>
+        <li><strong>Dispatchers:</strong> after logging in, tick the regions you're covering and tap <strong>Start</strong>, then <strong>Allow</strong>. You're notified about new requests in those regions until you tap <strong>Off duty</strong> or 14 hours pass.</li>
+        <li>Pressed <strong>Block</strong> by mistake? Turn notifications back on for this site in your phone's settings, then try again.</li>
+      </ul>
+
+      <h2>Forgot your password?</h2>
+      <p>Contact your transport depot to have it reset.</p>
+
+      <a class="btn full" style="margin-top:16px;" href="{{ url_for('login') }}">Go to login</a>
+    </section>
+    """
+    return render_page("Install", body, site=request.host)
 
 
 @app.route("/request-access", methods=["GET", "POST"])
