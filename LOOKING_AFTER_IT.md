@@ -63,3 +63,9 @@ If the database ever has to be started from scratch:
 - **Drivers** request access themselves (login screen → **Request access**). A depot user or admin approves them.
 - **Dispatchers, depot users and admins** are created in **Admin → Users → Add user** with a temporary password; they must change it at first login.
 - New drivers can be sent the install guide: https://driver-portal.onrender.com/install
+
+## Reading feedback
+
+- Drivers and dispatchers tap **Feedback** in the top bar to send a note to the admins.
+- Log in as an admin and click **Feedback** (the red number is how many are waiting). Each one shows who sent it, their truck and depot, their device, and the page they were on.
+- **Mark reviewed** moves it out of the to-review list (it stays under **All**). **Delete** removes it for good.

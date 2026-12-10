@@ -1,5 +1,11 @@
 # Change log
 
+## Feedback from drivers and dispatchers
+
+- New **Feedback** link in the top bar for drivers, dispatchers and depot users. They pick what kind it is (Something's broken, Confusing, Idea, Other) and write a short note.
+- Admins see it under **Feedback**, with a red count of new items, the sender's name, role, truck and depot, device, and the page they were on. Mark items reviewed or delete them.
+- Stored in a new `feedback` table, created automatically on the next start.
+
 ## PC notifications that work on work networks
 
 - The PC dispatch board's notifications now come from the open board itself instead of the background helper, which some work networks block. It checks for new requests in the chosen regions every few seconds, even in a background or minimised tab, and shows a normal Windows pop-up. Clicking it brings the board to the front.

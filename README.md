@@ -21,7 +21,9 @@ On first run the app creates an admin account and demo driver/dispatch accounts.
 
 - `driver`: enters shift details, submits requests, and receives live status updates.
 - `dispatch`: views incoming requests, saves default dispatcher regions, comments, acknowledges, and completes requests. On a PC, the board's **PC notifications** switch shows pop-ups (with optional sound) for new requests in chosen regions while the board is open in a tab.
-- `admin`: manages users, request buttons, dispatcher groups, and depots.
+- `admin`: manages users, request buttons, dispatcher groups, and depots, and reads **Feedback**.
+
+Everyone else has a **Feedback** link in the top bar. What they send (with their name, truck and depot, device, and the page they were on) appears in **Feedback** for admins, with a red count of how many are waiting to be reviewed.
 
 ## Baseline driver request options
 

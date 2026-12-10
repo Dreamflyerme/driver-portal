@@ -555,6 +555,20 @@ def init_db():
                 depot_id INTEGER NOT NULL REFERENCES depots(id) ON DELETE CASCADE,
                 PRIMARY KEY (user_id, depot_id)
             );
+
+            CREATE TABLE IF NOT EXISTS feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                author_name TEXT NOT NULL,
+                author_role TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                message TEXT NOT NULL,
+                page TEXT,
+                context TEXT,
+                status TEXT NOT NULL DEFAULT 'new',
+                created_at TEXT NOT NULL,
+                reviewed_at TEXT
+            );
             """
         )
         migrate_db(db)
@@ -1863,6 +1877,13 @@ BASE_TEMPLATE = """
     .compact-record > summary::after{display:none}
     .admin-list-head{display:none}
   }
+  .count-dot{display:inline-flex;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#dc2626;color:#fff;font-size:12px;font-weight:900;align-items:center;justify-content:center;margin-left:4px}
+  .feedback-kinds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+  .feedback-kinds label{display:flex;align-items:center;gap:8px;border:1px solid var(--line,#cbd5e1);border-radius:12px;padding:12px;font-weight:700;cursor:pointer}
+  .feedback-kinds input{width:auto;min-height:0;margin:0}
+  .feedback-kinds label:has(input:checked){border-color:#2563eb;background:#eff6ff;color:#1d4ed8}
+  .feedback-item.new{border-left:4px solid #2563eb}
+  .feedback-item .feedback-message{white-space:pre-wrap;margin:8px 0}
   .brand{display:flex;align-items:center}.dispatch-tools form.inline{gap:8px}.compact-record[style*="display: none"]{display:none!important}
 </style>
 </head>
@@ -1876,7 +1897,7 @@ BASE_TEMPLATE = """
           {% if user.role == 'driver' %}<a href="{{ url_for('driver_home') }}">Driver</a>{% endif %}
           {% if user.role in ['dispatch', 'admin'] %}<a href="{{ url_for('dispatch_dashboard') }}">Dispatch</a>{% endif %}
           {% if user.role == 'depot' %}<a href="{{ url_for('depot_access_dashboard') }}">Depot people</a>{% endif %}
-          {% if user.role == 'admin' %}<a href="{{ url_for('admin_dashboard') }}">Admin</a>{% endif %}
+          {% if user.role == 'admin' %}<a href="{{ url_for('admin_dashboard') }}">Admin</a><a href="{{ url_for('admin_feedback') }}">Feedback{% if new_feedback %} <span class="count-dot">{{ new_feedback }}</span>{% endif %}</a>{% else %}<a href="{{ url_for('send_feedback', **{'from': request.path}) }}">Feedback</a>{% endif %}
           <a href="{{ url_for('change_password') }}">Change password</a>
           <a href="{{ url_for('logout') }}">Logout</a>
         {% endif %}
@@ -1965,11 +1986,16 @@ BASE_TEMPLATE = """
 
 
 def render_page(title, body, **context):
+    user = current_user()
+    new_feedback = 0
+    if user and user["role"] == "admin":
+        new_feedback = query_one("SELECT COUNT(*) AS n FROM feedback WHERE status = 'new'")["n"]
     return render_template_string(
         BASE_TEMPLATE,
         title=title,
         body=render_template_string(body, **context),
-        user=current_user(),
+        user=user,
+        new_feedback=new_feedback,
         push_key=app.config["VAPID_PUBLIC_KEY"] if push_enabled() else "",
     )
 
@@ -4428,6 +4454,176 @@ def complete_request(request_id):
         )
     flash(f"Request #{request_id} completed.")
     return redirect(request.referrer or url_for("dispatch_dashboard"))
+
+
+FEEDBACK_KINDS = ["Something's broken", "Confusing", "Idea", "Other"]
+FEEDBACK_MAX_LENGTH = 2000
+
+
+def safe_return_path(value):
+    """Only send people back to a page on this site."""
+    value = (value or "").strip()
+    if value.startswith("/") and not value.startswith("//") and len(value) <= 200:
+        return value
+    return ""
+
+
+@app.route("/feedback", methods=["GET", "POST"])
+@login_required
+def send_feedback():
+    user = current_user()
+    came_from = safe_return_path(request.values.get("from"))
+    if request.method == "POST":
+        kind = request.form.get("kind", "")
+        message = request.form.get("message", "").strip()
+        if kind not in FEEDBACK_KINDS:
+            kind = "Other"
+        if not message:
+            flash("Please write a few words about what happened.")
+        elif len(message) > FEEDBACK_MAX_LENGTH:
+            flash(f"Please keep it under {FEEDBACK_MAX_LENGTH} characters.")
+        else:
+            context = ""
+            profile = session.get("shift_profile") or {}
+            if user["role"] == "driver" and profile:
+                context = f"Truck {profile.get('truck_number', '')} · {profile.get('depot_name', '')}"
+            elif user["role"] == "driver" and user["driver_number"]:
+                context = f"Driver {user['driver_number']}"
+            context = " · ".join(part for part in [context, device_label()] if part)
+            execute(
+                """
+                INSERT INTO feedback (user_id, author_name, author_role, kind, message, page, context, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?)
+                """,
+                (user["id"], user["display_name"], user["role"], kind, message, came_from, context, now_iso()),
+            )
+            flash("Thanks! Your feedback has been sent to the admins.")
+            return redirect(came_from or url_for("index"))
+    body = """
+    <section class="panel" style="max-width:620px;margin:auto;">
+      <h1>Send feedback</h1>
+      <p>Tell us what's broken, confusing, or what would make QuickDispatch better. It goes straight to the admins.</p>
+      <form method="post">
+        <input type="hidden" name="from" value="{{ came_from }}">
+        <div class="feedback-kinds">
+          {% for kind in kinds %}
+            <label><input type="radio" name="kind" value="{{ kind }}" {% if loop.first %}checked{% endif %}> {{ kind }}</label>
+          {% endfor %}
+        </div>
+        <div class="field">
+          <label for="feedback-message">What happened?</label>
+          <textarea id="feedback-message" name="message" rows="6" maxlength="{{ max_length }}" required placeholder="For example: I tapped Send and nothing happened."></textarea>
+        </div>
+        <p class="small">Your name and the page you came from are sent with it.</p>
+        <button class="btn full" type="submit">Send feedback</button>
+        <a class="btn ghost full" style="margin-top:10px;" href="{{ came_from or url_for('index') }}">Cancel</a>
+      </form>
+    </section>
+    """
+    return render_page("Feedback", body, kinds=FEEDBACK_KINDS, came_from=came_from, max_length=FEEDBACK_MAX_LENGTH)
+
+
+def device_label():
+    """A rough, readable device name so admins know where a problem happened."""
+    agent = request.headers.get("User-Agent", "")
+    if "iPhone" in agent or "iPad" in agent:
+        device = "iPhone/iPad"
+    elif "Android" in agent:
+        device = "Android"
+    elif "Windows" in agent:
+        device = "Windows PC"
+    elif "Macintosh" in agent:
+        device = "Mac"
+    else:
+        device = ""
+    if "Edg/" in agent:
+        browser = "Edge"
+    elif "CriOS" in agent or "Chrome/" in agent:
+        browser = "Chrome"
+    elif "Safari/" in agent:
+        browser = "Safari"
+    elif "Firefox/" in agent:
+        browser = "Firefox"
+    else:
+        browser = ""
+    return " ".join(part for part in [device, browser] if part)
+
+
+@app.route("/admin/feedback")
+@roles_required("admin")
+def admin_feedback():
+    show = request.args.get("show", "new")
+    if show not in {"new", "all"}:
+        show = "new"
+    where = "WHERE status = 'new'" if show == "new" else ""
+    items = [dict(row) for row in query_all(f"SELECT * FROM feedback {where} ORDER BY id DESC LIMIT 300")]
+    for item in items:
+        item["when"] = format_local_datetime(item["created_at"])
+        item["age"] = format_age(item["created_at"])
+    counts = query_one("SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'new' THEN 1 ELSE 0 END) AS new_count FROM feedback")
+    body = """
+    <section class="hero">
+      <div>
+        <h1>Feedback</h1>
+        <p>What drivers and dispatchers have sent from the Feedback link. Newest first.</p>
+      </div>
+      <div class="inline">
+        <a class="btn {% if show != 'new' %}ghost{% endif %}" href="{{ url_for('admin_feedback', show='new') }}">To review ({{ counts.new_count or 0 }})</a>
+        <a class="btn {% if show != 'all' %}ghost{% endif %}" href="{{ url_for('admin_feedback', show='all') }}">All ({{ counts.total or 0 }})</a>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="list">
+        {% for item in items %}
+          <article class="item feedback-item {{ item.status }}">
+            <div class="item-head">
+              <strong>{{ item.kind }}</strong>
+              <span class="status-badge {% if item.status == 'new' %}pending{% else %}active{% endif %}">{{ 'To review' if item.status == 'new' else 'Reviewed' }}</span>
+            </div>
+            <p class="feedback-message">{{ item.message }}</p>
+            <div class="meta">
+              {{ item.author_name }} · {{ item.author_role|title }} · {{ item.when }} ({{ item.age }} ago)
+              {% if item.context %}<br>{{ item.context }}{% endif %}
+              {% if item.page %}<br>Sent from {{ item.page }}{% endif %}
+            </div>
+            <div class="inline" style="margin-top:10px;gap:8px;">
+              <form method="post" action="{{ url_for('admin_feedback_status', feedback_id=item.id) }}">
+                <input type="hidden" name="show" value="{{ show }}">
+                <input type="hidden" name="status" value="{{ 'reviewed' if item.status == 'new' else 'new' }}">
+                <button class="btn compact {% if item.status != 'new' %}ghost{% endif %}" type="submit">{{ 'Mark reviewed' if item.status == 'new' else 'Move back to review' }}</button>
+              </form>
+              <form method="post" action="{{ url_for('admin_feedback_delete', feedback_id=item.id) }}" onsubmit="return confirm('Delete this feedback for good?');">
+                <input type="hidden" name="show" value="{{ show }}">
+                <button class="btn ghost compact" type="submit">Delete</button>
+              </form>
+            </div>
+          </article>
+        {% else %}
+          <div class="item"><p>{{ 'Nothing to review. New feedback will show up here.' if show == 'new' else 'No feedback yet.' }}</p></div>
+        {% endfor %}
+      </div>
+    </section>
+    """
+    return render_page("Feedback", body, items=items, show=show, counts=counts)
+
+
+@app.route("/admin/feedback/<int:feedback_id>/status", methods=["POST"])
+@roles_required("admin")
+def admin_feedback_status(feedback_id):
+    status = "reviewed" if request.form.get("status") == "reviewed" else "new"
+    execute(
+        "UPDATE feedback SET status = ?, reviewed_at = ? WHERE id = ?",
+        (status, now_iso() if status == "reviewed" else None, feedback_id),
+    )
+    return redirect(url_for("admin_feedback", show=request.form.get("show", "new")))
+
+
+@app.route("/admin/feedback/<int:feedback_id>/delete", methods=["POST"])
+@roles_required("admin")
+def admin_feedback_delete(feedback_id):
+    execute("DELETE FROM feedback WHERE id = ?", (feedback_id,))
+    flash("Feedback deleted.")
+    return redirect(url_for("admin_feedback", show=request.form.get("show", "new")))
 
 
 @app.route("/admin")

@@ -505,6 +505,59 @@ class PcPageAlertsTest(PortalTestCase):
         self.assertIn('id="pc-push"', page)
         self.assertIn("/dispatch/alerts", page)
 
+class FeedbackTest(PortalTestCase):
+    """Anyone logged in can send feedback; only admins can read it."""
+
+    def client_for(self, username, password):
+        client = portal.app.test_client()
+        client.post("/login", data={"username": username, "password": password})
+        return client
+
+    def test_driver_feedback_reaches_admin_inbox(self):
+        driver = self.client_for("demo_driver", "driver123")
+        depot = portal.query_one("SELECT id FROM depots ORDER BY id")["id"]
+        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": depot})
+        self.assertIn(b"/feedback?from=/driver", driver.get("/driver").data)
+        response = driver.post(
+            "/feedback",
+            data={"kind": "Confusing", "message": "Where is the <b>send</b> button?", "from": "/driver"},
+            headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14) Chrome/120.0 Mobile Safari/537.36"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].endswith("/driver"))
+        row = portal.query_one("SELECT * FROM feedback")
+        self.assertEqual((row["kind"], row["author_role"], row["status"], row["page"]), ("Confusing", "driver", "new", "/driver"))
+        self.assertIn("Truck T42", row["context"])
+        self.assertIn("Android Chrome", row["context"])
+
+        admin = self.client_for("admin", "admin123")
+        self.assertIn(b'class="count-dot">1<', admin.get("/admin").data)
+        inbox = admin.get("/admin/feedback").get_data(as_text=True)
+        self.assertIn("Where is the &lt;b&gt;send&lt;/b&gt; button?", inbox)
+        admin.post(f"/admin/feedback/{row['id']}/status", data={"status": "reviewed"})
+        self.assertNotIn("Where is the", admin.get("/admin/feedback").get_data(as_text=True))
+        self.assertIn("Where is the", admin.get("/admin/feedback?show=all").get_data(as_text=True))
+        self.assertNotIn(b'class="count-dot"', admin.get("/admin").data)
+        admin.post(f"/admin/feedback/{row['id']}/delete")
+        self.assertIsNone(portal.query_one("SELECT id FROM feedback"))
+
+    def test_only_admins_read_feedback(self):
+        for username, password in [("demo_driver", "driver123"), ("demo_dispatch", "dispatch123")]:
+            client = self.client_for(username, password)
+            self.assertEqual(client.get("/admin/feedback").status_code, 403)
+            self.assertEqual(client.post("/admin/feedback/1/delete").status_code, 403)
+        self.assertEqual(portal.app.test_client().get("/feedback").status_code, 302)
+
+    def test_empty_message_and_outside_links_are_refused(self):
+        dispatch = self.client_for("demo_dispatch", "dispatch123")
+        dispatch.post("/feedback", data={"kind": "Idea", "message": "   "})
+        self.assertIsNone(portal.query_one("SELECT id FROM feedback"))
+        response = dispatch.post("/feedback", data={"kind": "made-up", "message": "More colours", "from": "//evil.example"})
+        self.assertFalse(response.headers["Location"].startswith("//evil"))
+        row = portal.query_one("SELECT kind, page FROM feedback")
+        self.assertEqual((row["kind"], row["page"]), ("Other", ""))
+
+
 class InstallGuideTest(PortalTestCase):
     def test_install_guide_is_public_and_linked_from_login(self):
         client = portal.app.test_client()
