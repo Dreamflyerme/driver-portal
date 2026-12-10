@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 
 import app as portal
@@ -657,6 +658,8 @@ class PresenceTest(PortalTestCase):
 
     def setUp(self):
         super().setUp()
+        portal.DISPATCH_PRESENCE.clear()
+        portal.DRIVER_SEEN.clear()
         self.depots = {d["name"]: d["id"] for d in portal.query_all("SELECT id, name FROM depots")}
         self.groups = {g["name"]: g["id"] for g in portal.group_options()}
         self.driver = portal.app.test_client()
@@ -676,7 +679,8 @@ class PresenceTest(PortalTestCase):
         self.dispatch.get(f"/dispatch?group_id={self.groups['Clandeboye']}&group_id={self.groups['Darfield']}")
         self.assertTrue(self.online())
         self.assertIn("Dispatch online", self.driver.get("/driver").get_data(as_text=True))
-        portal.execute("UPDATE dispatch_presence SET last_seen_at = '2020-01-01T00:00:00Z'")
+        for key, (ids, _) in list(portal.DISPATCH_PRESENCE.items()):
+            portal.DISPATCH_PRESENCE[key] = (ids, 0)
         self.assertFalse(self.online())
 
     def test_pc_notifications_count_as_watching(self):
@@ -686,7 +690,7 @@ class PresenceTest(PortalTestCase):
     def test_dispatch_sees_if_driver_can_be_reached(self):
         rt = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
         self.driver.post("/driver/request", data={"request_type_id": rt["id"]}, headers={"X-Requested-With": "fetch"})
-        portal.execute("UPDATE users SET last_seen_at = NULL")
+        portal.DRIVER_SEEN.clear()
         board = self.dispatch.get("/dispatch").get_data(as_text=True)
         self.assertIn('class="reach-dot off"', board)
         self.driver.post("/push/subscribe", json={"subscription": {"endpoint": "https://push.example/d", "keys": {"p256dh": "p", "auth": "a"}}, "device_kind": "phone"})
@@ -696,6 +700,46 @@ class PresenceTest(PortalTestCase):
         self.assertIn('class="reach-dot app"', board)
         self.assertIn("App open now", board)
         self.assertIn("app open", self.dispatch.get("/dispatch/messages").get_data(as_text=True))
+
+
+class QuietChecksTest(PortalTestCase):
+    """Open boards and driver screens must not touch the database when nothing changes,
+    so Neon can go to sleep and the free allowance lasts."""
+
+    def test_quiet_checks_make_no_database_calls(self):
+        depot = portal.query_one("SELECT id FROM depots ORDER BY id")["id"]
+        driver = portal.app.test_client()
+        driver.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": depot})
+        rt = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
+        driver.post("/driver/request", data={"request_type_id": rt["id"], "note": "hi"}, headers={"X-Requested-With": "fetch"})
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        admin = portal.app.test_client()
+        admin.post("/login", data={"username": "admin", "password": "admin123"})
+        refresh = {"X-Requested-With": "dispatch-refresh"}
+
+        def checks():
+            board = dispatch.get("/dispatch", headers=refresh)
+            dispatch.get("/dispatch?view=full&group_id=1", headers=refresh)
+            dispatch.get("/dispatch/alerts?group_id=1")
+            driver.get("/api/driver/requests")
+            admin.get("/dispatch", headers=refresh)
+            return board
+
+        checks()
+        time.sleep(1.1)  # a new second, so anything built from "now" would differ
+        before = portal.DB_STATS["connections"]
+        board = checks()
+        self.assertEqual(portal.DB_STATS["connections"], before, "a quiet check used the database")
+        self.assertIn(b"Call Me Back", board.data)
+
+        # A change is seen straight away.
+        driver.post("/driver/request", data={"request_type_id": rt["id"], "note": "second one"}, headers={"X-Requested-With": "fetch"})
+        self.assertIn(b"second one", dispatch.get("/dispatch", headers=refresh).data)
+        req = portal.query_one("SELECT id FROM driver_requests ORDER BY id DESC")
+        dispatch.post(f"/dispatch/request/{req['id']}/acknowledge")
+        self.assertIn("Acknowledged", driver.get("/api/driver/requests").get_json()["open_html"])
 
 
 class BoardRefreshDataTest(PortalTestCase):

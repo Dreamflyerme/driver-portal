@@ -321,16 +321,20 @@ class PgConnection:
         self._conn = pool.getconn()
 
     def execute(self, sql, params=()):
+        if is_write_sql(sql):
+            data_changed()
         translated = to_postgres_sql(sql)
         cursor = self._conn.execute(translated, tuple(params))
         returns_id = translated.rstrip().endswith("RETURNING id")
         return PgCursor(cursor, returns_id)
 
     def executescript(self, script):
+        data_changed()
         self._conn.execute(to_postgres_ddl(script))
 
     def commit(self):
         self._conn.commit()
+        data_changed()
 
     def rollback(self):
         self._conn.rollback()
@@ -375,7 +379,10 @@ def pg_pool(url):
                 )
             pool = ConnectionPool(
                 url,
-                min_size=1,
+                # No connection is kept open while the app is quiet, and spare ones
+                # close after 2 minutes, so nothing stops Neon from going to sleep.
+                min_size=0,
+                max_idle=120,
                 max_size=int(os.environ.get("DATABASE_POOL_SIZE", "5")),
                 # prepare_threshold=None keeps it compatible with Neon's pooled endpoint.
                 kwargs={"row_factory": dict_row, "prepare_threshold": None},
@@ -387,7 +394,83 @@ def pg_pool(url):
         return pool
 
 
+# --- Reading from memory --------------------------------------------------------
+# Open dispatch boards and driver screens check in every few seconds, all day.
+# If every check read the database, Neon would never get to sleep (it sleeps
+# after 5 quiet minutes) and the free hours and data allowance would run out.
+# So the answer to each read is remembered, and the memory is wiped whenever
+# anything is written. Quiet checks are then answered without the database.
+# This works because the live site runs as one copy of the app (Render free plan,
+# one gunicorn worker). Set DB_READ_CACHE=0 to turn it off.
+_read_cache = {}
+_read_cache_lock = threading.RLock()
+_data_version = 0
+DB_STATS = {"connections": 0}
+_WRITE_SQL = re.compile(r"^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b", re.IGNORECASE)
+
+
+def is_write_sql(sql):
+    return bool(_WRITE_SQL.match(sql))
+
+
+def data_changed():
+    global _data_version
+    with _read_cache_lock:
+        _data_version += 1
+        _read_cache.clear()
+
+
+def read_cache_on():
+    return os.environ.get("DB_READ_CACHE", "1") != "0"
+
+
+def _cached_read(kind, sql, params):
+    if not read_cache_on() or is_write_sql(sql):
+        with closing(get_db()) as db:
+            cur = db.execute(sql, params)
+            return cur.fetchall() if kind == "all" else cur.fetchone()
+    key = (database_identity(), kind, sql, tuple(params))
+    with _read_cache_lock:
+        if key in _read_cache:
+            return _copy_rows(_read_cache[key])
+        version = _data_version
+    with closing(get_db()) as db:
+        cur = db.execute(sql, params)
+        result = cur.fetchall() if kind == "all" else cur.fetchone()
+    with _read_cache_lock:
+        if version == _data_version:
+            if len(_read_cache) > 5000:
+                _read_cache.clear()
+            _read_cache[key] = result
+    return _copy_rows(result)
+
+
+def _copy_rows(result):
+    """Hand out copies, so code that changes a row can't change the remembered one."""
+    if result is None:
+        return None
+    if isinstance(result, list):
+        return [dict(row) if isinstance(row, dict) else row for row in result]
+    return dict(result) if isinstance(result, dict) else result
+
+
+class SqliteConnection(sqlite3.Connection):
+    def execute(self, sql, params=()):
+        if is_write_sql(sql):
+            data_changed()
+        return super().execute(sql, params)
+
+    def executescript(self, script):
+        data_changed()
+        return super().executescript(script)
+
+    def commit(self):
+        super().commit()
+        data_changed()
+
+
 def get_db():
+    DB_STATS["connections"] += 1
     if using_postgres():
         return PgConnection(pg_pool(app.config["DATABASE_URL"]))
     db_path = app.config["DATABASE_PATH"]
@@ -399,26 +482,25 @@ def get_db():
         and os.path.exists(LOCAL_DB)
     ):
         shutil.copy2(LOCAL_DB, db_path)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, factory=SqliteConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
 def query_all(sql, params=()):
-    with closing(get_db()) as db:
-        return db.execute(sql, params).fetchall()
+    return _cached_read("all", sql, params)
 
 
 def query_one(sql, params=()):
-    with closing(get_db()) as db:
-        return db.execute(sql, params).fetchone()
+    return _cached_read("one", sql, params)
 
 
 def execute(sql, params=()):
     with closing(get_db()) as db:
         cur = db.execute(sql, params)
         db.commit()
+        data_changed()
         return cur.lastrowid
 
 
@@ -451,7 +533,6 @@ def migrate_db(db):
     ensure_column(db, "users", "default_truck_number", "TEXT")
     ensure_column(db, "users", "default_depot_id", "INTEGER REFERENCES depots(id) ON DELETE SET NULL")
     ensure_column(db, "driver_messages", "sender_role", "TEXT")
-    ensure_column(db, "users", "last_seen_at", "TEXT")
     ensure_column(db, "users", "default_desk_profile_id", "INTEGER REFERENCES desk_profiles(id) ON DELETE SET NULL")
 
 
@@ -560,14 +641,6 @@ def init_db():
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 depot_id INTEGER NOT NULL REFERENCES depots(id) ON DELETE CASCADE,
                 PRIMARY KEY (user_id, depot_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS dispatch_presence (
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                source TEXT NOT NULL,
-                group_ids TEXT,
-                last_seen_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, source)
             );
 
             CREATE TABLE IF NOT EXISTS driver_messages (
@@ -3141,11 +3214,9 @@ def driver_request_rows(user_id):
     # Recent Notes is a short-lived driver inbox. Items older than 24 hours are
     # automatically removed from the driver's view, while Dispatch retains its
     # operational record and comments.
+    # (Filtered here rather than written to the database, so checking the list
+    # never counts as a change.)
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    execute(
-        "UPDATE driver_requests SET driver_hidden = 1 WHERE driver_user_id = ? AND created_at < ?",
-        (user_id, cutoff),
-    )
     rows = query_all(
         """
         SELECT *
@@ -3159,6 +3230,8 @@ def driver_request_rows(user_id):
     requests = []
     now = datetime.now(timezone.utc)
     for row in rows:
+        if (row["created_at"] or "") < cutoff:
+            continue
         item = enrich_request_item(row)
         finished_at = parse_iso(driver_finished_at(row, item["receipt_mode"]))
         item["is_open"] = finished_at is None
@@ -4751,42 +4824,19 @@ DRIVER_MESSAGE_MAX_LENGTH = 500
 # so each side can see whether the other is there.
 DISPATCH_ONLINE_MINUTES = 2
 DRIVER_ONLINE_MINUTES = 3
-_presence_written = {}
-
-
-def _presence_due(key, value, every_seconds):
-    if app.config.get("TESTING"):
-        return True
-    now = time.monotonic()
-    last = _presence_written.get(key)
-    if last and last[0] == value and now - last[1] < every_seconds:
-        return False
-    _presence_written[key] = (value, now)
-    return True
-
-
-def minutes_ago_iso(minutes):
-    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+# Kept in memory, not the database, so check-ins never wake the database.
+# After a restart it fills again within seconds as boards and phones check in.
+DISPATCH_PRESENCE = {}  # (user_id, source) -> (set of region ids, time.time())
+DRIVER_SEEN = {}  # user_id -> time.time()
 
 
 def record_dispatch_presence(user_id, source, group_ids):
     """A dispatcher's board (or PC notifications) is open, covering these regions (none = all)."""
-    groups = ",".join(sorted({str(g) for g in group_ids if str(g).isdigit()}, key=int))
-    if not _presence_due(("dispatch", user_id, source), groups, 30):
-        return
-    execute(
-        """
-        INSERT INTO dispatch_presence (user_id, source, group_ids, last_seen_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT (user_id, source) DO UPDATE SET group_ids = excluded.group_ids, last_seen_at = excluded.last_seen_at
-        """,
-        (user_id, source, groups, now_iso()),
-    )
+    DISPATCH_PRESENCE[(user_id, source)] = ({str(g) for g in group_ids if str(g).isdigit()}, time.time())
 
 
 def record_driver_seen(user_id):
-    if _presence_due(("driver", user_id), "", 60):
-        execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (now_iso(), user_id))
+    DRIVER_SEEN[user_id] = time.time()
 
 
 def dispatch_online_for_depot(depot_id):
@@ -4804,17 +4854,9 @@ def dispatch_online_for_depot(depot_id):
         (depot_id,),
     ) if depot_id else None
     group_id = row["group_id"] if row else None
-    rows = query_all(
-        """
-        SELECT p.group_ids
-        FROM dispatch_presence p JOIN users u ON u.id = p.user_id
-        WHERE u.active = 1 AND p.last_seen_at >= ?
-        """,
-        (minutes_ago_iso(DISPATCH_ONLINE_MINUTES),),
-    )
-    for presence in rows:
-        ids = {part for part in (presence["group_ids"] or "").split(",") if part}
-        if not ids or group_id is None or str(group_id) in ids:
+    cutoff = time.time() - DISPATCH_ONLINE_MINUTES * 60
+    for ids, seen in list(DISPATCH_PRESENCE.values()):
+        if seen >= cutoff and (not ids or group_id is None or str(group_id) in ids):
             return True
     return bool(on_duty_subscriptions(row["group_name"] if row else None))
 
@@ -4831,14 +4873,14 @@ def driver_reach(driver_ids):
     ids = sorted({int(i) for i in driver_ids if i})
     if not ids:
         return {}
-    placeholders = ",".join("?" for _ in ids)
-    cutoff = minutes_ago_iso(DRIVER_ONLINE_MINUTES)
+    cutoff = time.time() - DRIVER_ONLINE_MINUTES * 60
     reach = {i: "off" for i in ids}
-    for row in query_all(f"SELECT DISTINCT user_id FROM push_subscriptions WHERE user_id IN ({placeholders})", ids):
-        reach[row["user_id"]] = "push"
-    for row in query_all(f"SELECT id, last_seen_at FROM users WHERE id IN ({placeholders})", ids):
-        if row["last_seen_at"] and row["last_seen_at"] >= cutoff:
-            reach[row["id"]] = "app"
+    for row in query_all("SELECT DISTINCT user_id FROM push_subscriptions"):
+        if row["user_id"] in reach:
+            reach[row["user_id"]] = "push"
+    for i in ids:
+        if DRIVER_SEEN.get(i, 0) >= cutoff:
+            reach[i] = "app"
     return reach
 
 
@@ -4885,11 +4927,15 @@ def driver_past_messages(user_id):
         """
         SELECT id, sender_name, sender_role, body, created_at, acknowledged_at
         FROM driver_messages
-        WHERE driver_user_id = ? AND acknowledged_at IS NOT NULL AND created_at >= ?
+        WHERE driver_user_id = ? AND acknowledged_at IS NOT NULL
         ORDER BY id DESC
+        LIMIT 100
         """,
-        (user_id, cutoff),
+        (user_id,),
     ))
+    # The 24-hour cut is made here, not in the query, so the same query repeats
+    # and can be answered from memory.
+    items = [item for item in items if (item["created_at"] or "") >= cutoff]
     for item in items:
         item["when"] = format_local_datetime(item["created_at"])
         item["seen"] = format_local_datetime(item["acknowledged_at"])[-5:]

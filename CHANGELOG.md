@@ -1,5 +1,13 @@
 # Change log
 
+## Open boards let the database sleep
+
+- Reads are remembered in the app's memory and wiped whenever anything is written, so an open dispatch board or driver screen that checks in with nothing new makes **no database calls**. Neon can go to sleep overnight even with boards left open, keeping within its free hours and 5 GB data allowance.
+- "Who's online" is now kept in memory instead of the database (the `dispatch_presence` table and `users.last_seen_at` column are no longer used).
+- Driver lists drop items older than 24 hours when building the page, instead of writing to the database on every check.
+- The database connection pool no longer keeps an idle connection open.
+- Turn it off with `DB_READ_CACHE=0` if the app is ever run as more than one copy.
+
 ## Who's online, and less data
 
 - Drivers see a small **Dispatch online** chip under their name when a dispatcher has the board open showing their region (or all regions), has PC notifications on for it, or is on duty on a phone for it. Otherwise it says **No dispatcher online - phone if urgent**. It updates every few seconds.
