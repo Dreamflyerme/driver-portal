@@ -1228,13 +1228,24 @@ BASE_TEMPLATE = """
       if (!response.ok) throw new Error("the server refused it (" + response.status + ")");
       return sub.endpoint;
     }
+    // Describe where /sw.js actually leads from this browser, to help track down a redirect.
+    async function redirectReport() {
+      const parts = [];
+      for (const [label, options] of [["with login", {cache: "no-store"}], ["without login", {cache: "no-store", credentials: "omit"}]]) {
+        try {
+          const r = await fetch("/sw.js", options);
+          parts.push(label + ": " + r.status + (r.redirected ? " via redirect to " + r.url : " direct"));
+        } catch (e) { parts.push(label + ": " + (e.message || e)); }
+      }
+      return " [Check " + parts.join("; ") + "]";
+    }
     // While the free server is waking up, the host briefly redirects to a loading page,
     // which browsers refuse for the app helper. Wake the server and try again a few times.
     async function registerHelper() {
       for (let attempt = 1; ; attempt++) {
         try { return await navigator.serviceWorker.register("/sw.js"); }
         catch (err) {
-          if (attempt >= 4) throw err;
+          if (attempt >= 4) throw new Error(((err && err.message) || err) + await redirectReport());
           await fetch("/sw.js", {cache: "no-store"}).catch(() => null);
           await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
         }
