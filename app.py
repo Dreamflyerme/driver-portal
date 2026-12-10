@@ -1899,7 +1899,6 @@ BASE_TEMPLATE = """
     .app-notice { display:flex; gap:10px; align-items:flex-start; background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; border-radius:10px; padding:10px 12px; margin-bottom:14px; }
     .app-notice-icon { flex:none; width:22px; height:22px; border-radius:50%; background:var(--blue); color:#fff; font-weight:900; font-size:13px; display:flex; align-items:center; justify-content:center; font-family:Georgia, serif; }
     .app-notice-text { flex:1; white-space:pre-line; font-weight:600; line-height:1.4; }
-    .app-notice-close { flex:none; border:0; background:none; font-size:22px; line-height:1; color:#1e3a8a; cursor:pointer; padding:0 4px; }
     .login-notice { text-align:left; white-space:pre-line; background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; font-weight:600; border-radius:10px; padding:12px 14px; margin:4px 0 16px; line-height:1.4; }
     .notice-panel { margin-bottom:16px; }
     .notice-panel > summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
@@ -2310,19 +2309,10 @@ BASE_TEMPLATE = """
       </div>
     {% endif %}
     {% if app_notice %}
-      <div class="app-notice" id="app-notice" data-id="{{ app_notice.id }}" role="note">
+      <div class="app-notice" id="app-notice" role="note">
         <span class="app-notice-icon" aria-hidden="true">i</span>
         <div class="app-notice-text">{{ app_notice.text }}</div>
-        <button type="button" class="app-notice-close" aria-label="Hide this notice" title="Hide until it changes">&times;</button>
       </div>
-      <script>
-        (function () {
-          const box = document.getElementById("app-notice");
-          const key = "notice-hidden";
-          if (localStorage.getItem(key) === box.dataset.id) box.remove();
-          else box.querySelector(".app-notice-close").addEventListener("click", () => { localStorage.setItem(key, box.dataset.id); box.remove(); });
-        })();
-      </script>
     {% endif %}
     <div class="install-banner" id="install-banner" hidden>
       <img src="{{ url_for('static', filename='icons/icon-192.png') }}" alt="">
@@ -5932,7 +5922,7 @@ def admin_dashboard():
           </div>
           <div class="notice-box">
             <h3>Once logged in</h3>
-            <label class="switch-row"><input type="checkbox" name="app_on" {% if notice.app_on %}checked{% endif %}> <span><strong>Show it</strong><small>A blue bar at the top of every page. People can hide it; it comes back if you change the message.</small></span></label>
+            <label class="switch-row"><input type="checkbox" name="app_on" {% if notice.app_on %}checked{% endif %}> <span><strong>Show it</strong><small>A blue bar at the top of every page. It stays there until you switch it off.</small></span></label>
             <div class="field"><textarea name="app_text" maxlength="500" rows="3" aria-label="In-app message" placeholder="For now the app only works when Nick is dispatching. Anything urgent, phone Dispatch as usual.">{{ notice.app_text }}</textarea></div>
             <div class="field"><label for="notice-audience">Who sees it</label><select id="notice-audience" name="audience"><option value="everyone" {% if notice.audience == 'everyone' %}selected{% endif %}>Everyone</option><option value="drivers" {% if notice.audience == 'drivers' %}selected{% endif %}>Drivers only</option></select></div>
             <div class="field"><label>Only in these regions</label>

@@ -1078,6 +1078,7 @@ class NoticeTest(PortalTestCase):
         self.assertIn(self.APP, driver)
         self.assertNotIn(self.LOGIN, driver)
         self.assertIn(self.APP, self.dispatch_page())
+        self.assertNotIn("Hide this notice", driver)  # stays up while it's on
 
     def test_each_switches_off_on_its_own_and_text_is_kept(self):
         self.set_notice(login_on="on")
