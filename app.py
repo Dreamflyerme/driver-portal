@@ -3161,6 +3161,30 @@ def dispatch_off_duty():
     return redirect(url_for("dispatch_start"))
 
 
+@app.route("/dispatch/alerts")
+@roles_required("dispatch", "admin")
+def dispatch_alerts():
+    """New requests for the PC board's page notifications.
+
+    The open board asks this every few seconds, so it is kept small and quick.
+    Same rule as phone notifications: requests in the chosen regions, plus any
+    request that has no region.
+    """
+    wanted = set(request.args.getlist("group_id"))
+    names = {row["name"] for row in query_all("SELECT id, name FROM dispatcher_groups") if str(row["id"]) in wanted}
+    rows = query_all("SELECT * FROM driver_requests WHERE status = 'new' ORDER BY id DESC LIMIT 200")
+    alerts = []
+    for item in rows:
+        group = item["dispatcher_group_name"]
+        if group and group not in names:
+            continue
+        title, body = request_alert_text(item)
+        alerts.append({"id": item["id"], "title": title, "body": body})
+    response = jsonify(ok=True, requests=alerts[:50])
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route("/dispatch")
 @roles_required("dispatch", "admin")
 def dispatch_dashboard():
@@ -3332,71 +3356,184 @@ def dispatch_dashboard():
       })();
     </script>
     {% endif %}
-    {% if push_on %}
     <section class="push-card pc-only" id="pc-push">
       <div class="push-text" id="pc-push-text"><strong>PC notifications: off</strong>Get a pop-up on this computer when a new request arrives.</div>
       <button class="btn" type="button" id="pc-push-on">Turn on</button>
+      <button class="btn ghost" type="button" id="pc-push-test" hidden>Test</button>
       <button class="btn ghost" type="button" id="pc-push-off" hidden>Turn off</button>
     </section>
     <div class="modal-backdrop" id="pc-push-modal">
       <div class="modal">
         <div class="item-head"><h2>PC notifications</h2><button class="btn ghost" type="button" id="pc-push-cancel">Cancel</button></div>
-        <p>Which regions should this computer notify you about? Notifications switch off by themselves after {{ desk_hours }} hours.</p>
+        <p>Which regions should this computer notify you about? Keep this board open in a tab (it can be in the background or minimised). Notifications switch off by themselves after {{ desk_hours }} hours.</p>
         <div class="region-tiles" id="pc-push-regions">
           {% for group in groups %}
-            <label class="region-tile"><input type="checkbox" value="{{ group.id }}" {% if group.id in desk_defaults %}checked{% endif %}> {{ group.name }}</label>
+            <label class="region-tile"><input type="checkbox" value="{{ group.id }}" data-name="{{ group.name }}" {% if group.id in desk_defaults %}checked{% endif %}> {{ group.name }}</label>
           {% endfor %}
         </div>
+        <label class="region-tile" style="margin-top:10px;"><input type="checkbox" id="pc-push-sound" checked> Play a sound too</label>
         <p class="small" id="pc-push-note"></p>
         <button class="btn full" type="button" id="pc-push-confirm">Turn on notifications</button>
       </div>
     </div>
     <script>
+      // PC notifications come from this open page (not the background helper, which
+      // some work networks block). The page checks for new requests every few seconds,
+      // even in a background tab, and shows a normal Windows pop-up.
       (function () {
         if (QD.isPhone) return;
+        const STORE = "qd-pc-alerts", SEEN = "qd-pc-alerts-seen";
+        const HOURS = {{ desk_hours }};
         const text = document.getElementById("pc-push-text");
         const on = document.getElementById("pc-push-on");
         const off = document.getElementById("pc-push-off");
+        const test = document.getElementById("pc-push-test");
         const modal = document.getElementById("pc-push-modal");
         const note = document.getElementById("pc-push-note");
-        const post = (url, data) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)}).then((r) => r.json());
         const escape = (v) => String(v).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-        async function refresh() {
-          const state = QD.state();
-          if (state === "unsupported" || state === "blocked") {
-            text.innerHTML = "<strong>PC notifications: off</strong>" + QD.messages[state]; on.hidden = true; off.hidden = true; return;
-          }
-          const sub = await QD.currentSubscription();
-          const status = sub ? await post("/push/status", {endpoint: sub.endpoint}) : {on_duty: false};
-          if (status.on_duty) {
-            text.innerHTML = "<strong>PC notifications: on</strong>" + escape(status.groups.join(", ")) + " - until " + escape(status.until);
-            on.hidden = true; off.hidden = false;
-          } else {
-            text.innerHTML = "<strong>PC notifications: off</strong>Get a pop-up on this computer when a new request arrives.";
-            on.hidden = false; off.hidden = true;
+        const baseTitle = document.title;
+        let unread = 0, audio = null, checking = false;
+
+        function settings() {
+          try {
+            const value = JSON.parse(localStorage.getItem(STORE) || "null");
+            if (value && value.until > Date.now() && value.groups.length) return value;
+          } catch (_) {}
+          return null;
+        }
+        function seen() {
+          try { return new Set(JSON.parse(localStorage.getItem(SEEN) || "[]")); } catch (_) { return new Set(); }
+        }
+        function saveSeen(ids) { localStorage.setItem(SEEN, JSON.stringify([...ids].slice(-300))); }
+        function supported() { return "Notification" in window; }
+
+        // A short two-tone alert made in the browser (no sound file to download).
+        function unlockSound() {
+          try {
+            if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+            if (audio.state === "suspended") audio.resume();
+          } catch (_) { audio = null; }
+        }
+        function beep() {
+          if (!audio) return;
+          if (audio.state === "suspended") audio.resume();
+          [0, 0.22].forEach((delay, i) => {
+            const osc = audio.createOscillator(), gain = audio.createGain();
+            osc.frequency.value = i ? 1046 : 784;
+            gain.gain.setValueAtTime(0.0001, audio.currentTime + delay);
+            gain.gain.exponentialRampToValueAtTime(0.4, audio.currentTime + delay + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + delay + 0.2);
+            osc.connect(gain).connect(audio.destination);
+            osc.start(audio.currentTime + delay);
+            osc.stop(audio.currentTime + delay + 0.21);
+          });
+        }
+        // Browsers only allow sound after the person has clicked something on the page.
+        document.addEventListener("pointerdown", unlockSound, {once: true});
+        document.addEventListener("keydown", unlockSound, {once: true});
+
+        function popUp(alert, current) {
+          const shown = new Notification(alert.title, {body: alert.body, tag: "request-" + alert.id, icon: "{{ url_for('static', filename='icons/icon-192.png') }}"});
+          shown.onclick = () => { window.focus(); shown.close(); };
+          if (current.sound) beep();
+        }
+        function showCount() {
+          document.title = unread && document.hidden ? "(" + unread + ") " + baseTitle : baseTitle;
+        }
+        document.addEventListener("visibilitychange", () => { if (!document.hidden) unread = 0; showCount(); });
+
+        async function fetchAlerts(current) {
+          const query = current.groups.map((id) => "group_id=" + encodeURIComponent(id)).join("&");
+          const response = await fetch("{{ url_for('dispatch_alerts') }}?" + query, {cache: "no-store", headers: {"X-Requested-With": "fetch"}});
+          if (!response.ok) throw new Error("check failed (" + response.status + ")");
+          return (await response.json()).requests || [];
+        }
+        async function check() {
+          const current = settings();
+          if (!current || checking || Notification.permission !== "granted") return;
+          checking = true;
+          try {
+            const alerts = await fetchAlerts(current);
+            const ids = seen();
+            let fresh = 0;
+            for (const alert of alerts.slice().reverse()) {
+              if (ids.has(alert.id)) continue;
+              ids.add(alert.id);
+              popUp(alert, current);
+              fresh++;
+            }
+            if (fresh) { saveSeen(ids); unread += fresh; showCount(); }
+          } catch (_) {
+            // Network blip or the server waking up: try again on the next tick.
+          } finally {
+            checking = false;
           }
         }
-        on.addEventListener("click", () => { note.textContent = ""; modal.style.display = "flex"; });
+
+        function render() {
+          const current = settings();
+          if (!supported()) {
+            text.innerHTML = "<strong>PC notifications: off</strong>This browser can't show notifications.";
+            on.hidden = off.hidden = test.hidden = true; return;
+          }
+          if (Notification.permission === "denied") {
+            text.innerHTML = "<strong>PC notifications: off</strong>Notifications are blocked for this site. Click the icon at the left of the address bar, allow Notifications, then reload.";
+            on.hidden = off.hidden = test.hidden = true; return;
+          }
+          if (current) {
+            const until = new Date(current.until).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+            text.innerHTML = "<strong>PC notifications: on</strong>" + escape(current.names.join(", ")) + " - until " + escape(until) + (current.sound ? " - with sound" : "") + ". Keep this board open in a tab.";
+            on.hidden = true; off.hidden = false; test.hidden = false;
+          } else {
+            text.innerHTML = "<strong>PC notifications: off</strong>Get a pop-up on this computer when a new request arrives.";
+            on.hidden = false; off.hidden = true; test.hidden = true;
+          }
+        }
+
+        on.addEventListener("click", () => { note.textContent = ""; unlockSound(); modal.style.display = "flex"; });
         document.getElementById("pc-push-cancel").addEventListener("click", () => { modal.style.display = "none"; });
         document.getElementById("pc-push-confirm").addEventListener("click", async () => {
-          const ids = [...document.querySelectorAll("#pc-push-regions input:checked")].map((i) => Number(i.value));
-          if (!ids.length) { note.textContent = "Choose at least one region."; return; }
-          const result = await QD.subscribe().catch(QD.explain);
-          if (result.error) { note.textContent = QD.describe(result); return; }
-          await post("/push/duty", {endpoint: result.endpoint, group_ids: ids});
+          const boxes = [...document.querySelectorAll("#pc-push-regions input:checked")];
+          if (!boxes.length) { note.textContent = "Choose at least one region."; return; }
+          unlockSound();
+          const permission = await Notification.requestPermission();
+          if (permission !== "granted") { note.textContent = "Notifications weren't allowed. Click the icon at the left of the address bar, allow Notifications, then try again."; return; }
+          const current = {
+            groups: boxes.map((b) => b.value), names: boxes.map((b) => b.dataset.name),
+            sound: document.getElementById("pc-push-sound").checked, until: Date.now() + HOURS * 3600 * 1000
+          };
+          localStorage.setItem(STORE, JSON.stringify(current));
+          // Requests already waiting are on the board; only pop up for new ones from now on.
+          try {
+            const ids = seen();
+            (await fetchAlerts(current)).forEach((alert) => ids.add(alert.id));
+            saveSeen(ids);
+          } catch (_) {}
           modal.style.display = "none";
-          refresh();
+          render();
         });
-        off.addEventListener("click", async () => {
-          const sub = await QD.currentSubscription();
-          if (sub) await post("/push/duty", {endpoint: sub.endpoint, off: true});
-          refresh();
+        off.addEventListener("click", () => { localStorage.removeItem(STORE); render(); });
+        test.addEventListener("click", () => {
+          const current = settings() || {sound: true};
+          unlockSound();
+          popUp({id: "test", title: "QuickDispatch test", body: "PC notifications are working."}, current);
         });
-        refresh();
-        setInterval(refresh, 60000);  // shows "off" once the shift time runs out
+
+        // Ticks come from a tiny background worker because Chrome slows down timers in
+        // hidden tabs to as little as once a minute; worker timers keep their pace.
+        let ticks = null;
+        try {
+          const code = "setInterval(function () { postMessage(0); }, 4000);";
+          ticks = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+          ticks.onmessage = check;
+        } catch (_) {
+          setInterval(check, 4000);
+        }
+        setInterval(render, 60000);  // shows "off" once the time runs out
+        render();
+        check();
       })();
     </script>
-    {% endif %}
     <script>
       // Phones must confirm their regions before using the board.
       if (QD.isPhone && !{{ 'true' if desk else 'false' }}) window.location.replace("{{ url_for('dispatch_start') }}");
@@ -4048,16 +4185,22 @@ def on_duty_subscriptions(group_name):
     return matches
 
 
-def notify_dispatchers_of_request(request_id):
-    item = query_one("SELECT * FROM driver_requests WHERE id = ?", (request_id,))
-    if not item:
-        return
+def request_alert_text(item):
+    """Title and body of the notification for a new driver request (phone and PC)."""
     title = f"{item['request_type_label']} - Truck {item['truck_number']}"
     body = f"{item['driver_name']} - {item['depot_name']}"
     if item["supply_number"]:
         body += f" - Supply {item['supply_number']}"
     if item["note"]:
         body += f"\n{item['note']}"
+    return title, body
+
+
+def notify_dispatchers_of_request(request_id):
+    item = query_one("SELECT * FROM driver_requests WHERE id = ?", (request_id,))
+    if not item:
+        return
+    title, body = request_alert_text(item)
     send_push(
         on_duty_subscriptions(item["dispatcher_group_name"]),
         {"title": title, "body": body, "url": url_for("dispatch_dashboard"), "tag": f"request-{request_id}"},

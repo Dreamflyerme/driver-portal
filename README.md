@@ -20,7 +20,7 @@ On first run the app creates an admin account and demo driver/dispatch accounts.
 ## Roles
 
 - `driver`: enters shift details, submits requests, and receives live status updates.
-- `dispatch`: views incoming requests, saves default dispatcher regions, comments, acknowledges, and completes requests.
+- `dispatch`: views incoming requests, saves default dispatcher regions, comments, acknowledges, and completes requests. On a PC, the board's **PC notifications** switch shows pop-ups (with optional sound) for new requests in chosen regions while the board is open in a tab.
 - `admin`: manages users, request buttons, dispatcher groups, and depots.
 
 ## Baseline driver request options

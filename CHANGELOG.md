@@ -1,5 +1,12 @@
 # Change log
 
+## PC notifications that work on work networks
+
+- The PC dispatch board's notifications now come from the open board itself instead of the background helper, which some work networks block. It checks for new requests in the chosen regions every few seconds, even in a background or minimised tab, and shows a normal Windows pop-up. Clicking it brings the board to the front.
+- Optional alert sound, a **Test** button, and a count in the tab title (for example "(2) Dispatch") while the board is in the background.
+- Same rules as phones: chosen regions plus requests with no region, switching off by itself after `DESK_HOURS`. Requests already waiting when it's turned on don't pop up.
+- The board must stay open in a tab. Phones are unchanged and still get notifications with the app closed.
+
 ## Tidy-up and handover
 
 - New install guide inside the app at `/install`, linked from the login page, for texting to new drivers.

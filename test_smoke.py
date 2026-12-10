@@ -448,6 +448,63 @@ class DefaultPasswordGuardTest(PortalTestCase):
             self.assertIn("user_id", sess)
 
 
+
+class PcPageAlertsTest(PortalTestCase):
+    """The open PC board asks /dispatch/alerts for new requests to pop up."""
+
+    def setUp(self):
+        super().setUp()
+        self.group = {g["name"]: g["id"] for g in portal.group_options()}
+        self.depot = {d["name"]: d["id"] for d in portal.query_all("SELECT id, name FROM depots")}
+
+    def send(self, depot_name, label="Call Me Back", note=""):
+        driver = portal.app.test_client()
+        driver.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depot[depot_name]})
+        rt = portal.query_one("SELECT id FROM request_types WHERE label = ?", (label,))
+        driver.post("/driver/request", data={"request_type_id": rt["id"], "note": note}, headers={"X-Requested-With": "fetch"})
+        return portal.query_one("SELECT id FROM driver_requests ORDER BY id DESC")["id"]
+
+    def alerts(self, client, *groups):
+        response = client.get("/dispatch/alerts", query_string=[("group_id", self.group[g]) for g in groups])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        return response.get_json()["requests"]
+
+    def test_only_new_requests_in_chosen_regions(self):
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        mine = self.send("Clandeboye", note="At the gate")
+        other = self.send("Darfield")
+        alerts = self.alerts(dispatch, "Clandeboye")
+        self.assertEqual([a["id"] for a in alerts], [mine])
+        self.assertEqual(alerts[0]["title"], "Call Me Back - Truck T42")
+        self.assertIn("At the gate", alerts[0]["body"])
+        self.assertEqual({a["id"] for a in self.alerts(dispatch, "Clandeboye", "Darfield")}, {mine, other})
+        dispatch.post(f"/dispatch/request/{mine}/acknowledge", data={"comment": "On it"})
+        self.assertEqual(self.alerts(dispatch, "Clandeboye"), [])
+
+    def test_requests_without_a_region_go_to_everyone(self):
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        request_id = self.send("Clandeboye")
+        portal.execute("UPDATE driver_requests SET dispatcher_group_name = NULL WHERE id = ?", (request_id,))
+        self.assertEqual([a["id"] for a in self.alerts(dispatch, "Darfield")], [request_id])
+
+    def test_drivers_cannot_see_alerts(self):
+        driver = portal.app.test_client()
+        driver.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        self.assertEqual(driver.get("/dispatch/alerts").status_code, 403)
+
+    def test_pc_card_shows_without_push_keys(self):
+        self.addCleanup(portal.app.config.__setitem__, "VAPID_PUBLIC_KEY", portal.app.config.get("VAPID_PUBLIC_KEY", ""))
+        portal.app.config["VAPID_PUBLIC_KEY"] = ""
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        page = dispatch.get("/dispatch").get_data(as_text=True)
+        self.assertIn('id="pc-push"', page)
+        self.assertIn("/dispatch/alerts", page)
+
 class InstallGuideTest(PortalTestCase):
     def test_install_guide_is_public_and_linked_from_login(self):
         client = portal.app.test_client()

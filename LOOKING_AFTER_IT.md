@@ -45,7 +45,7 @@ If a deploy breaks something, Render → **Events** → an earlier deploy → **
 | App is slow to open after a quiet spell | cron-job.org job stopped | Check its History; re-enable the job. |
 | Nobody gets notifications | Push keys missing or changed | Check both `VAPID_*` variables are set; search Render's log for "Push failed". |
 | One person gets no notifications | Notifications blocked on their phone, or they're off duty / their 14 hours ran out | Allow notifications for the site in the phone's settings; dispatchers tap **Start** again. On iPhone the app must be opened from the home-screen icon. |
-| PC notifications won't turn on at work | The work network's web filter blocks the app helper | Known and parked. Use the phone for notifications. |
+| PC pop-ups don't appear | The dispatch board isn't open in a tab, notifications are blocked for the site, or Windows Focus / Do not disturb is on | Keep the board open (minimised is fine); allow notifications via the icon left of the address bar; press **Test** on the board to check. |
 | "This account still has its starting password" | The account uses a password that's written in the public code | An admin resets that account's password in Admin. |
 
 ## Starting passwords
