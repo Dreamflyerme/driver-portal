@@ -131,3 +131,7 @@ Existing request schemas remain compatible. See `CHANGELOG.md` for the implement
 Drivers can select **Request access** on the login screen and enter their driver number, name, home depot, and password. The driver number becomes the username. The account remains inactive until approved.
 
 Administrators create users with the **Depot** role and assign their permitted depots in Admin > Users. Depot users then use **Depot access** to approve or reject only the pending driver accounts for those depots.
+
+## Keeping the app awake (free)
+
+Render's free plan puts the app to sleep after 15 minutes with no visitors. A free [cron-job.org](https://cron-job.org) job visits `https://driver-portal.onrender.com/health` every 10 minutes to keep it awake. That page answers "ok" and doesn't touch the database, so Neon can still sleep and stay within its free limits. One always-on free service uses about 744 of Render's 750 free hours a month, so don't run a second free service on the same account.

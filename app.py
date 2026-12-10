@@ -822,6 +822,8 @@ def seed_defaults():
 
 @app.before_request
 def ensure_db():
+    if request.endpoint == "health":
+        return  # the keep-awake ping must not wake the database
     if app.config.get("_DB_READY_FOR") != database_identity():
         init_db()
 
@@ -1999,6 +2001,16 @@ def service_worker():
     response = app.send_static_file("sw.js")
     response.headers["Content-Type"] = "application/javascript"
     response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.route("/health")
+def health():
+    # Visited every 10 minutes by cron-job.org so Render's free plan doesn't put the
+    # app to sleep. Deliberately does no database work: Neon's free plan is allowed to
+    # sleep, and waking it every 10 minutes would use up its free hours.
+    response = app.response_class("ok", mimetype="text/plain")
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 

@@ -422,6 +422,22 @@ class PushNotificationTest(PortalTestCase):
         response = one.post("/dispatch/start", data={}, follow_redirects=True)
         self.assertIn(b"Choose at least one region", response.data)
 
+
+class HealthCheckTest(unittest.TestCase):
+    def test_health_page_is_quick_and_skips_the_database(self):
+        calls = []
+        original = portal.init_db
+        portal.app.config.update(TESTING=True, _DB_READY_FOR=None)
+        portal.init_db = lambda: calls.append("init")
+        try:
+            response = portal.app.test_client().get("/health")
+        finally:
+            portal.init_db = original
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, b"ok")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(calls, [], "the health check must not start the database")
+
 class RestartPersistenceTest(PortalTestCase):
     """Data must survive an app restart now that the database is permanent."""
 

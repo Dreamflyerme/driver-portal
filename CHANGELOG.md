@@ -1,5 +1,16 @@
 # Change log
 
+## Keep-awake ping
+
+- New `/health` page answers "ok" without touching the database. cron-job.org visits it every 10 minutes so Render's free plan doesn't put the app to sleep (it sleeps after 15 minutes with no visitors, and the first visit after that is slow and can miss notifications).
+- The database is left alone on purpose: Neon's free plan sleeps when idle and has a monthly limit on awake time.
+
+## Notification fixes
+
+- Errors when turning on notifications now say which step failed and why, and retry while the server wakes up.
+- The app helper (service worker) is now served as `/quickdispatch-app.js`, because ad blockers block files named `sw.js`. The old address still works for devices that installed it earlier.
+- Known issue: some work networks block the app helper, so PC notifications can't be turned on there. Phones on mobile data are unaffected.
+
 ## Push notifications
 
 - Drivers can turn on notifications and get one when dispatch replies (acknowledge, complete, or a reply comment). Internal dispatcher notes stay silent.
