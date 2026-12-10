@@ -620,8 +620,11 @@ class DepotMessagesTest(PortalTestCase):
         self.assertIn(f'href="/dispatch/messages?driver={mine}"', people)
 
         page = office.get("/dispatch/messages").get_data(as_text=True)
-        self.assertIn(f'<option value="{mine}"', page)
-        self.assertNotIn(f'<option value="{other}"', page)
+        self.assertIn(f'name="driver_user_id" value="{mine}"', page)
+        self.assertNotIn(f'name="driver_user_id" value="{other}"', page)
+        roster = office.get("/dispatch/drivers").get_data(as_text=True)
+        self.assertIn(f"/dispatch/messages?driver={mine}", roster)
+        self.assertNotIn(f"/dispatch/messages?driver={other}", roster)
         self.assertIn("Back to depot people", page)
 
         office.post("/dispatch/messages", data={"driver_user_id": other, "body": "Not yours"})
@@ -650,7 +653,8 @@ class DepotMessagesTest(PortalTestCase):
         office.post("/login", data={"username": "no_depots", "password": "temp123"})
         page = office.get("/dispatch/messages")
         self.assertEqual(page.status_code, 200)
-        self.assertNotIn("<option value=", page.get_data(as_text=True).split('id="message-driver"')[1].split("</select>")[0])
+        self.assertNotIn('name="driver_user_id"', page.get_data(as_text=True))
+        self.assertIn("No drivers to show", page.get_data(as_text=True))
 
 
 class PresenceTest(PortalTestCase):
@@ -699,7 +703,18 @@ class PresenceTest(PortalTestCase):
         board = self.dispatch.get("/dispatch").get_data(as_text=True)
         self.assertIn('class="reach-dot app"', board)
         self.assertIn("App open now", board)
-        self.assertIn("app open", self.dispatch.get("/dispatch/messages").get_data(as_text=True))
+        page = self.dispatch.get("/dispatch/messages").get_data(as_text=True)
+        self.assertIn('data-reach="app"', page)
+        self.assertIn("Truck T42", page)
+        self.assertIn("Drivers on now: 1", self.dispatch.get("/dispatch").get_data(as_text=True))
+        roster = self.dispatch.get("/dispatch/drivers").get_data(as_text=True)
+        on_now = roster.split("On the app now")[1].split("Will get a notification")[0]
+        self.assertIn("Demo Driver", on_now)
+        self.assertIn("T42", on_now)
+        self.assertIn("Clandeboye", on_now)
+        portal.DRIVER_SEEN.clear()
+        roster = self.dispatch.get("/dispatch/drivers").get_data(as_text=True)
+        self.assertNotIn("T42", roster.split("On the app now")[1].split("Will get a notification")[0])
 
 
 class QuietChecksTest(PortalTestCase):
@@ -740,6 +755,49 @@ class QuietChecksTest(PortalTestCase):
         req = portal.query_one("SELECT id FROM driver_requests ORDER BY id DESC")
         dispatch.post(f"/dispatch/request/{req['id']}/acknowledge")
         self.assertIn("Acknowledged", driver.get("/api/driver/requests").get_json()["open_html"])
+
+
+class BoardAccessRequestTest(PortalTestCase):
+    """Dispatchers see driver access requests for their regions on the board and can approve them."""
+
+    def test_board_shows_and_approves_access_requests(self):
+        depots = {d["name"]: d["id"] for d in portal.query_all("SELECT id, name FROM depots")}
+        groups = {g["name"]: g["id"] for g in portal.group_options()}
+        anon = portal.app.test_client()
+        anon.post("/request-access", data={"driver_number": "88001", "display_name": "Amanda Gill", "depot_id": depots["Clandeboye"], "password": "secret1"})
+        anon.post("/request-access", data={"driver_number": "88002", "display_name": "Bob North", "depot_id": depots["Te Rapa"], "password": "secret1"})
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+
+        board = dispatch.get(f"/dispatch?group_id={groups['Clandeboye']}").get_data(as_text=True)
+        self.assertIn("Drivers asking for access", board)
+        self.assertIn("Amanda Gill", board)
+        self.assertNotIn("Bob North", board)
+        self.assertIn("Bob North", dispatch.get("/dispatch").get_data(as_text=True))
+
+        alerts = dispatch.get("/dispatch/alerts", query_string=[("group_id", groups["Clandeboye"])]).get_json()["requests"]
+        self.assertIn("Access request: Amanda Gill", [a["title"] for a in alerts])
+        self.assertNotIn("Access request: Bob North", [a["title"] for a in alerts])
+
+        amanda = portal.query_one("SELECT id FROM users WHERE username = '88001'")["id"]
+        back = f"/dispatch?group_id={groups['Clandeboye']}"
+        response = dispatch.post(f"/dispatch/access/{amanda}/approve", data={"return_to": back})
+        self.assertEqual(response.headers["Location"], back)
+        row = portal.query_one("SELECT active, access_status FROM users WHERE id = ?", (amanda,))
+        self.assertEqual((row["active"], row["access_status"]), (1, "approved"))
+        self.assertNotIn("Amanda Gill", dispatch.get(back).get_data(as_text=True).split('id="dispatch-board"')[1].split("</table>")[0])
+        bob = portal.query_one("SELECT id FROM users WHERE username = '88002'")["id"]
+        dispatch.post(f"/dispatch/access/{bob}/reject", data={"return_to": back})
+        self.assertEqual(portal.query_one("SELECT access_status FROM users WHERE id = ?", (bob,))["access_status"], "rejected")
+        driver = portal.app.test_client()
+        response = driver.post("/login", data={"username": "88001", "password": "secret1"}, follow_redirects=True)
+        self.assertNotIn("must approve", response.get_data(as_text=True))
+
+        depot_user = portal.app.test_client()
+        anon.post("/request-access", data={"driver_number": "88003", "display_name": "Cara", "depot_id": depots["Clandeboye"], "password": "secret1"})
+        cara = portal.query_one("SELECT id FROM users WHERE username = '88003'")["id"]
+        self.assertEqual(depot_user.post(f"/dispatch/access/{cara}/approve").status_code, 302)
+        self.assertEqual(portal.query_one("SELECT access_status FROM users WHERE id = ?", (cara,))["access_status"], "pending")
 
 
 class BoardRefreshDataTest(PortalTestCase):

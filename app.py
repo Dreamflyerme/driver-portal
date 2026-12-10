@@ -2024,6 +2024,41 @@ BASE_TEMPLATE = """
   .presence-chip::before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
   .presence-chip.on{background:#dcfce7;color:#166534}
   .presence-chip.off{background:#f1f5f9;color:#64748b}
+  .access-strip{background:#eff6ff;border:1px solid #93c5fd;border-radius:12px;padding:8px 12px;margin:0 0 10px}
+  .access-title{font-weight:800;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
+  .access-title small{font-weight:500;color:#64748b}
+  .access-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid #dbeafe}
+  .access-row > span{flex:1;min-width:220px}
+  .access-row form{margin:0}
+  @media (max-width:600px){.access-row > span{flex-basis:100%}}
+  .pick-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+  .pick-tools input{flex:1;min-width:180px}
+  .pick-filter{display:inline-flex;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden}
+  .pick-filter button{border:0;background:#fff;padding:8px 12px;font-weight:700;font-size:13px;color:#334155;cursor:pointer}
+  .pick-filter button+button{border-left:1px solid #cbd5e1}
+  .pick-filter button.on{background:#0f172a;color:#fff}
+  .pick-filter b{display:inline-block;min-width:18px;margin-left:4px;padding:0 5px;border-radius:999px;background:#e2e8f0;color:#0f172a;font-size:12px}
+  .driver-pick{max-height:330px;overflow:auto;border:1px solid #cbd5e1;border-radius:12px;background:#fff}
+  .pick-group{position:sticky;top:0;z-index:1;background:#f1f5f9;padding:6px 12px;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.03em;color:#475569;border-bottom:1px solid #e2e8f0}
+  .pick-row{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid #f1f5f9;cursor:pointer;margin:0;font-weight:400}
+  .pick-row:hover{background:#f8fafc}
+  .pick-row.picked{background:#eff6ff;box-shadow:inset 3px 0 0 #2563eb}
+  .pick-row input{width:auto;margin:0;accent-color:#2563eb}
+  .pick-name{flex:1;min-width:0;font-weight:700;color:#0f172a}
+  .pick-name small{display:block;font-weight:500;color:#64748b;font-size:12px}
+  .pick-depot{color:#64748b;font-size:13px;text-align:right;white-space:nowrap}
+  .pick-empty{padding:12px;color:#64748b;margin:0}
+  .pick-warning{background:#fef3c7;border:1px solid #f59e0b;color:#92400e;border-radius:10px;padding:8px 12px;font-size:14px;margin:0 0 12px}
+  .roster-group{margin-top:18px}
+  .roster-group h2{display:flex;align-items:center;gap:4px;margin:0;font-size:18px}
+  details.roster-group summary{cursor:pointer;list-style:none}
+  details.roster-group summary::-webkit-details-marker{display:none}
+  details.roster-group summary h2::after{content:"Show ▾";margin-left:8px;font-size:13px;color:#2563eb;font-weight:700}
+  details.roster-group[open] summary h2::after{content:"Hide ▴"}
+  .roster-hint{margin:2px 0 8px;font-size:14px}
+  .roster{width:100%;border-collapse:collapse}
+  .roster th{text-align:left;font-size:12px;text-transform:uppercase;color:#64748b;padding:6px 10px;border-bottom:1px solid #e2e8f0}
+  .roster td{padding:8px 10px;border-bottom:1px solid #f1f5f9;vertical-align:middle}
   .reach-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:middle;background:#cbd5e1;cursor:help}
   .reach-dot.app{background:#16a34a;box-shadow:0 0 0 2px #bbf7d0}
   .reach-dot.push{background:#2563eb}
@@ -2330,12 +2365,13 @@ def request_access():
         else:
             username = driver_number
             try:
-                execute("""
+                new_id = execute("""
                     INSERT INTO users
                     (username, display_name, password_hash, role, active, created_at,
                      driver_number, home_depot_id, access_status)
                     VALUES (?, ?, ?, 'driver', 0, ?, ?, ?, 'pending')
                 """, (username, display_name, generate_password_hash(password), now_iso(), driver_number, depot_id))
+                notify_dispatchers_of_access_request(new_id)
                 flash("Access requested. Your depot team must approve the account before you can log in.")
                 return redirect(url_for("login"))
             except IntegrityError:
@@ -2417,7 +2453,8 @@ def depot_access_dashboard():
     body = """
     <section class="hero">
       <div><h1>Depot people</h1><p>Approve and manage drivers for your assigned depots.</p></div>
-      <a class="btn" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
+      <div class="actions"><a class="btn" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
+      <a class="btn ghost" href="{{ url_for('dispatch_drivers') }}">Who's on now</a></div>
     </section>
     {% set total_pending = managed_depots|sum(attribute='pending_count') %}
     {% if total_pending %}
@@ -3068,7 +3105,78 @@ app.jinja_loader = ChoiceLoader(
         app.jinja_loader,
         DictLoader(
             {
-                "driver_request_items": """
+                "driver_picker": """
+<div class="field">
+  <label for="pick-search">Driver</label>
+  <div class="pick-tools">
+    <input id="pick-search" type="search" placeholder="Search name, depot or truck" autocomplete="off">
+    <div class="pick-filter" role="group" aria-label="Show">
+      <button type="button" data-filter="all" class="on">All</button>
+      <button type="button" data-filter="app">On now <b>{{ groups[0].drivers|length }}</b></button>
+      <button type="button" data-filter="reach">Reachable <b>{{ groups[0].drivers|length + groups[1].drivers|length }}</b></button>
+    </div>
+  </div>
+  <div class="driver-pick" id="driver-pick" role="radiogroup">
+    {% for group in groups if group.drivers %}
+      <div class="pick-group" data-group="{{ group.key }}"><span class="reach-dot {{ group.key }}"></span>{{ group.title }} <span class="muted">({{ group.drivers|length }})</span></div>
+      {% for driver in group.drivers %}
+        <label class="pick-row" data-reach="{{ driver.reach }}" data-group="{{ group.key }}" data-name="{{ driver.display_name }}" data-search="{{ (driver.display_name ~ ' ' ~ (driver.driver_number or '') ~ ' ' ~ driver.where ~ ' ' ~ (driver.depot_name or '') ~ ' ' ~ driver.truck)|lower }}">
+          <input type="radio" name="driver_user_id" value="{{ driver.id }}" required {% if driver.id == chosen %}checked{% endif %}>
+          <span class="pick-name">{{ driver.display_name }}{% if driver.detail %}<small>{{ driver.detail }}</small>{% endif %}</span>
+          <span class="pick-depot">{{ driver.where }}</span>
+        </label>
+      {% endfor %}
+    {% else %}
+      <p class="pick-empty">No drivers to show.</p>
+    {% endfor %}
+    <p class="pick-empty" id="pick-none" hidden>No drivers match.</p>
+  </div>
+</div>
+<script>
+  (function () {
+    const box = document.getElementById("driver-pick");
+    const search = document.getElementById("pick-search");
+    let filter = "all";
+    function apply() {
+      const q = search.value.trim().toLowerCase();
+      const shown = {};
+      box.querySelectorAll(".pick-row").forEach((row) => {
+        const okFilter = filter === "all" || (filter === "app" ? row.dataset.reach === "app" : row.dataset.reach !== "off");
+        const ok = okFilter && (!q || row.dataset.search.includes(q));
+        row.hidden = !ok;
+        if (ok) shown[row.dataset.group] = true;
+      });
+      box.querySelectorAll(".pick-group").forEach((g) => { g.hidden = !shown[g.dataset.group]; });
+      document.getElementById("pick-none").hidden = Object.keys(shown).length > 0 || !box.querySelector(".pick-row");
+    }
+    function chosen() {
+      const input = box.querySelector("input:checked");
+      box.querySelectorAll(".pick-row").forEach((row) => row.classList.toggle("picked", row.contains(input)));
+      const warning = document.getElementById("pick-warning");  // sits further down the form
+      if (!warning) return;
+      const row = input && input.closest(".pick-row");
+      if (row && row.dataset.reach === "off") {
+        warning.textContent = row.dataset.name + " won't see this until they open the app. Phone them if it matters now.";
+        warning.hidden = false;
+      } else {
+        warning.hidden = true;
+      }
+    }
+    search.addEventListener("input", apply);
+    document.querySelectorAll(".pick-filter button").forEach((btn) => btn.addEventListener("click", () => {
+      filter = btn.dataset.filter;
+      document.querySelectorAll(".pick-filter button").forEach((b) => b.classList.toggle("on", b === btn));
+      apply();
+    }));
+    box.addEventListener("change", chosen);
+    chosen();
+    document.addEventListener("DOMContentLoaded", chosen);
+    const picked = box.querySelector("input:checked");
+    if (picked) picked.closest(".pick-row").scrollIntoView({ block: "nearest" });
+  })();
+</script>
+""",
+    "driver_request_items": """
       {% for item in items %}
         <details class="driver-request {{ 'is-open' if item.is_open else 'is-finished' }}" data-request-id="{{ item.id }}">
           <summary>
@@ -3452,6 +3560,83 @@ def dispatch_off_duty():
     return redirect(url_for("dispatch_start"))
 
 
+def pending_access_requests(group_ids=None):
+    """Drivers waiting for access, for depots in these regions (none chosen = all)."""
+    wanted = {str(g) for g in (group_ids or [])}
+    rows = rows_to_dicts(query_all(
+        """
+        SELECT u.id, u.display_name, u.driver_number, u.created_at, d.name AS depot_name,
+               d.dispatcher_group_id AS group_id
+        FROM users u
+        LEFT JOIN depots d ON d.id = u.home_depot_id
+        WHERE COALESCE(u.access_role, u.role) = 'driver' AND u.access_status = 'pending'
+        ORDER BY u.id
+        """
+    ))
+    now = datetime.now(timezone.utc)
+    items = []
+    for row in rows:
+        if wanted and row["group_id"] is not None and str(row["group_id"]) not in wanted:
+            continue
+        created = parse_iso(row["created_at"])
+        row["ago"] = time_ago((now - created).total_seconds()) if created else ""
+        items.append(row)
+    return items
+
+
+def notify_dispatchers_of_access_request(user_id):
+    row = query_one(
+        """
+        SELECT u.display_name, u.driver_number, d.name AS depot_name, g.name AS group_name
+        FROM users u
+        LEFT JOIN depots d ON d.id = u.home_depot_id
+        LEFT JOIN dispatcher_groups g ON g.id = d.dispatcher_group_id
+        WHERE u.id = ?
+        """,
+        (user_id,),
+    )
+    if not row:
+        return
+    send_push(
+        on_duty_subscriptions(row["group_name"]),
+        {
+            "title": f"Access request: {row['display_name']}",
+            "body": f"{row['depot_name'] or 'No depot'} · driver #{row['driver_number']}. Approve it on the board.",
+            "url": url_for("dispatch_dashboard"),
+            "tag": f"access-{user_id}",
+        },
+    )
+
+
+@app.route("/dispatch/access/<int:user_id>/<action>", methods=["POST"])
+@roles_required("dispatch", "admin")
+def dispatch_access_decision(user_id, action):
+    """Dispatchers can approve or decline driver access requests from the board."""
+    if action not in {"approve", "reject"}:
+        abort(404)
+    target = query_one(
+        "SELECT id, display_name FROM users WHERE id = ? AND COALESCE(access_role, role) = 'driver' AND access_status = 'pending'",
+        (user_id,),
+    )
+    return_to = safe_return_path(request.form.get("return_to")) or url_for("dispatch_dashboard")
+    if not target:
+        flash("That request has already been dealt with.")
+        return redirect(return_to)
+    if action == "approve":
+        execute(
+            "UPDATE users SET active=1, access_status='approved', reviewed_at=?, reviewed_by=? WHERE id=?",
+            (now_iso(), current_user()["id"], user_id),
+        )
+        flash(f"{target['display_name']} can now log in.")
+    else:
+        execute(
+            "UPDATE users SET active=0, access_status='rejected', reviewed_at=?, reviewed_by=? WHERE id=?",
+            (now_iso(), current_user()["id"], user_id),
+        )
+        flash(f"{target['display_name']}'s access request was declined.")
+    return redirect(return_to)
+
+
 @app.route("/dispatch/alerts")
 @roles_required("dispatch", "admin")
 def dispatch_alerts():
@@ -3472,6 +3657,12 @@ def dispatch_alerts():
             continue
         title, body = request_alert_text(item)
         alerts.append({"id": item["id"], "title": title, "body": body})
+    for person in pending_access_requests(wanted):
+        alerts.insert(0, {
+            "id": f"access-{person['id']}",
+            "title": f"Access request: {person['display_name']}",
+            "body": f"{person['depot_name'] or 'No depot'} · driver #{person['driver_number']}. Approve it on the board.",
+        })
     response = jsonify(ok=True, requests=alerts[:50])
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -3902,6 +4093,7 @@ def dispatch_dashboard():
         </details>
         <button id="multi-select-toggle" class="btn ghost compact" type="button" title="Tick Done requests to delete them">Select done</button>
         <a class="btn compact" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
+        <a class="btn ghost compact" href="{{ url_for('dispatch_drivers') }}" title="Who's on the app now, and who'll get a notification"><span class="reach-dot app"></span>Drivers on now: {{ drivers_on }}</a>
         <span class="live-indicator" id="dispatch-live-status">Live</span>
       </div>
       <form id="bulk-delete-done-form" class="bulk-delete-tools" method="post" action="{{ url_for('bulk_delete_done_requests') }}" onsubmit="return confirm('Delete selected Done requests? This will remove their comments too.');">
@@ -3911,6 +4103,24 @@ def dispatch_dashboard():
     </section>
     <div id="cell-pop" class="cell-pop" hidden></div>
     <section id="dispatch-board">
+      {% if access_requests %}
+        <div class="access-strip">
+          <div class="access-title">Drivers asking for access <span class="count-dot">{{ access_requests|length }}</span><small>Check the name and driver number before approving.</small></div>
+          {% for person in access_requests %}
+            <div class="access-row">
+              <span><strong>{{ person.display_name }}</strong> · #{{ person.driver_number }} · {{ person.depot_name or 'No depot' }}{% if person.ago %} · <span class="muted">asked {{ person.ago }}</span>{% endif %}</span>
+              <form method="post" action="{{ url_for('dispatch_access_decision', user_id=person.id, action='approve') }}">
+                <input type="hidden" name="return_to" value="{{ request.full_path }}">
+                <button class="btn compact" type="submit">Approve</button>
+              </form>
+              <form method="post" action="{{ url_for('dispatch_access_decision', user_id=person.id, action='reject') }}" onsubmit="return confirm('Decline access for {{ person.display_name|e }}?');">
+                <input type="hidden" name="return_to" value="{{ request.full_path }}">
+                <button class="btn ghost compact" type="submit">Decline</button>
+              </form>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
       {{ request_table(visible_requests) }}
     </section>
     <div class="context-menu" id="queue-menu">
@@ -4202,6 +4412,8 @@ def dispatch_dashboard():
         desk_defaults=default_desk_group_ids(user),
         desk_hours=int(app.config["DESK_HOURS"]) if app.config["DESK_HOURS"] == int(app.config["DESK_HOURS"]) else app.config["DESK_HOURS"],
         push_on=push_enabled(),
+        drivers_on=drivers_on_now_count(),
+        access_requests=pending_access_requests(selected_group_set),
     )
     if request.headers.get("X-Requested-With") != "dispatch-refresh":
         return html
@@ -4827,7 +5039,7 @@ DRIVER_ONLINE_MINUTES = 3
 # Kept in memory, not the database, so check-ins never wake the database.
 # After a restart it fills again within seconds as boards and phones check in.
 DISPATCH_PRESENCE = {}  # (user_id, source) -> (set of region ids, time.time())
-DRIVER_SEEN = {}  # user_id -> time.time()
+DRIVER_SEEN = {}  # user_id -> {"at": time.time(), "truck": ..., "depot": ...}
 
 
 def record_dispatch_presence(user_id, source, group_ids):
@@ -4836,7 +5048,65 @@ def record_dispatch_presence(user_id, source, group_ids):
 
 
 def record_driver_seen(user_id):
-    DRIVER_SEEN[user_id] = time.time()
+    profile = session.get("shift_profile") or {}
+    DRIVER_SEEN[user_id] = {
+        "at": time.time(),
+        "truck": profile.get("truck_number") or "",
+        "depot": profile.get("depot_name") or "",
+    }
+
+
+def driver_last_seen(user_id):
+    return (DRIVER_SEEN.get(user_id) or {}).get("at", 0)
+
+
+def drivers_on_now_count(user=None):
+    cutoff = time.time() - DRIVER_ONLINE_MINUTES * 60
+    on = {i for i, seen in list(DRIVER_SEEN.items()) if seen.get("at", 0) >= cutoff}
+    if not on:
+        return 0
+    if user is not None and message_depot_scope(user) is not None:
+        on &= {d["id"] for d in message_driver_options(user)}
+    return len(on)
+
+
+def time_ago(seconds):
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    hours = minutes // 60
+    return f"{hours}h ago" if hours < 24 else f"{hours // 24}d ago"
+
+
+DRIVER_GROUPS = [
+    ("app", "On the app now", "Sees a message straight away."),
+    ("push", "Will get a notification", "App closed, but their phone will ping."),
+    ("off", "Not reachable in the app", "Won't see it until they open the app. Phone them if it matters now."),
+]
+
+
+def driver_roster(user):
+    """Drivers this person can message, grouped by how reachable they are right now."""
+    drivers = with_reach(message_driver_options(user))
+    now = time.time()
+    for driver in drivers:
+        seen = DRIVER_SEEN.get(driver["id"]) or {}
+        driver["truck"] = seen.get("truck", "") if driver["reach"] == "app" else ""
+        driver["where"] = (seen.get("depot") if driver["reach"] == "app" else "") or driver["depot_name"] or ""
+        driver["last_on"] = time_ago(now - seen["at"]) if seen.get("at") else ""
+        bits = []
+        if driver["truck"]:
+            bits.append(f"Truck {driver['truck']}")
+        if driver["reach"] != "app" and driver["last_on"]:
+            bits.append(f"Last on {driver['last_on']}")
+        driver["detail"] = " · ".join(bits)
+    groups = []
+    for key, title, hint in DRIVER_GROUPS:
+        members = sorted((d for d in drivers if d["reach"] == key), key=lambda d: d["display_name"].lower())
+        groups.append({"key": key, "title": title, "hint": hint, "drivers": members})
+    return groups
 
 
 def dispatch_online_for_depot(depot_id):
@@ -4879,7 +5149,7 @@ def driver_reach(driver_ids):
         if row["user_id"] in reach:
             reach[row["user_id"]] = "push"
     for i in ids:
-        if DRIVER_SEEN.get(i, 0) >= cutoff:
+        if driver_last_seen(i) >= cutoff:
             reach[i] = "app"
     return reach
 
@@ -5041,21 +5311,14 @@ def dispatch_messages():
     </section>
     <div class="grid two">
       <section class="panel">
-        <h2>New message</h2>
+        <div class="item-head"><h2 style="margin:0">New message</h2><a class="btn ghost compact" href="{{ url_for('dispatch_drivers') }}">Who's on now</a></div>
         <form method="post">
-          <div class="field">
-            <label for="message-driver-search">Driver</label>
-            <input id="message-driver-search" type="search" placeholder="Type a name or driver number to filter" autocomplete="off">
-            <select id="message-driver" name="driver_user_id" required size="6" style="margin-top:8px;">
-              {% for driver in drivers %}
-                <option value="{{ driver.id }}" {% if driver.id == chosen %}selected{% endif %}>{{ driver.display_name }}{% if driver.driver_number %} · #{{ driver.driver_number }}{% endif %}{% if driver.depot_name %} · {{ driver.depot_name }}{% endif %}{% if driver.reach == 'app' %} · ● app open{% elif driver.reach == 'push' %} · notifications on{% endif %}</option>
-              {% endfor %}
-            </select>
-          </div>
+          {% include "driver_picker" %}
           <div class="field">
             <label for="message-body">Message</label>
             <textarea id="message-body" name="body" rows="4" maxlength="{{ max_length }}" required placeholder="For example: Please call the depot when you're stopped."></textarea>
           </div>
+          <p id="pick-warning" class="pick-warning" hidden></p>
           <button class="btn full" type="submit">Send to driver</button>
         </form>
       </section>
@@ -5065,7 +5328,7 @@ def dispatch_messages():
           {% for item in sent %}
             <article class="item">
               <div class="item-head">
-                <strong>{{ item.driver_name or 'Removed driver' }}{% if item.driver_number %} · #{{ item.driver_number }}{% endif %}</strong>
+                <strong>{{ item.driver_name or 'Removed driver' }}</strong>
                 {% if item.seen %}<span class="status-badge active">Got it {{ item.seen[-5:] }}</span>{% else %}<span class="status-badge pending">Not seen yet</span>{% endif %}
               </div>
               <p style="margin:6px 0;white-space:pre-wrap;">{{ item.body }}</p>
@@ -5077,22 +5340,6 @@ def dispatch_messages():
         </div>
       </section>
     </div>
-    <script>
-      (function () {
-        const search = document.getElementById("message-driver-search");
-        const select = document.getElementById("message-driver");
-        search.addEventListener("input", () => {
-          const q = search.value.trim().toLowerCase();
-          let first = null;
-          Array.from(select.options).forEach((option) => {
-            const match = !q || option.text.toLowerCase().includes(q);
-            option.hidden = !match;
-            if (match && !first) first = option;
-          });
-          if (first && (!select.selectedOptions.length || select.selectedOptions[0].hidden)) first.selected = true;
-        });
-      })();
-    </script>
     """
     try:
         chosen = int(request.args.get("driver", 0))
@@ -5101,12 +5348,72 @@ def dispatch_messages():
     return render_page(
         "Driver messages",
         body,
-        drivers=with_reach(message_driver_options(user)),
+        groups=driver_roster(user),
         user=user,
         sent=sent,
         chosen=chosen,
         max_length=DRIVER_MESSAGE_MAX_LENGTH,
     )
+
+
+@app.route("/dispatch/drivers")
+@roles_required("dispatch", "admin", "depot")
+def dispatch_drivers():
+    user = current_user()
+    body = """
+    <section class="hero">
+      <div>
+        <h1>Drivers</h1>
+        <p>Who's on the app right now, and who'll get a message. Updates every 30 seconds.</p>
+      </div>
+      <div class="actions">
+        <a class="btn" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
+        {% if user.role == 'depot' %}<a class="btn ghost" href="{{ url_for('depot_access_dashboard') }}">Back to depot people</a>{% else %}<a class="btn ghost" href="{{ url_for('dispatch_dashboard') }}">Back to board</a>{% endif %}
+      </div>
+    </section>
+    <section class="panel">
+      <input id="roster-search" type="search" placeholder="Search name, depot or truck" autocomplete="off" style="max-width:340px">
+      {% for group in groups %}
+        {% if group.key == 'off' %}<details class="roster-group" id="roster-off">{% else %}<div class="roster-group">{% endif %}
+          {% if group.key == 'off' %}<summary>{% endif %}
+          <h2><span class="reach-dot {{ group.key }}"></span>{{ group.title }} <span class="muted">({{ group.drivers|length }})</span></h2>
+          {% if group.key == 'off' %}</summary>{% endif %}
+          <p class="muted roster-hint">{{ group.hint }}</p>
+          {% if group.drivers %}
+            <div class="table-wrap"><table class="roster">
+              <thead><tr><th>Driver</th>{% if group.key == 'app' %}<th>Truck</th><th>Running from</th><th>Active</th>{% else %}<th>Home depot</th><th>Last on app</th>{% endif %}<th></th></tr></thead>
+              <tbody>
+              {% for driver in group.drivers %}
+                <tr data-search="{{ (driver.display_name ~ ' ' ~ (driver.driver_number or '') ~ ' ' ~ driver.where ~ ' ' ~ (driver.depot_name or '') ~ ' ' ~ driver.truck)|lower }}">
+                  <td><strong>{{ driver.display_name }}</strong></td>
+                  {% if group.key == 'app' %}<td>{{ driver.truck or '-' }}</td><td>{{ driver.where or '-' }}</td><td>{{ driver.last_on }}</td>
+                  {% else %}<td>{{ driver.depot_name or '-' }}</td><td>{{ driver.last_on or '-' }}</td>{% endif %}
+                  <td style="text-align:right"><a class="btn ghost compact" href="{{ url_for('dispatch_messages', driver=driver.id) }}">Message</a></td>
+                </tr>
+              {% endfor %}
+              </tbody>
+            </table></div>
+          {% else %}
+            <p class="muted">Nobody right now.</p>
+          {% endif %}
+        {% if group.key == 'off' %}</details>{% else %}</div>{% endif %}
+      {% endfor %}
+    </section>
+    <script>
+      (function () {
+        const search = document.getElementById("roster-search");
+        search.addEventListener("input", () => {
+          const q = search.value.trim().toLowerCase();
+          document.querySelectorAll(".roster tbody tr").forEach((tr) => { tr.hidden = q && !tr.dataset.search.includes(q); });
+          if (q) document.getElementById("roster-off").open = true;
+        });
+        setInterval(() => {
+          if (!search.value && document.visibilityState === "visible") location.reload();
+        }, 30000);
+      })();
+    </script>
+    """
+    return render_page("Drivers", body, groups=driver_roster(user), user=user)
 
 
 @app.route("/driver/messages/<int:message_id>/ack", methods=["POST"])

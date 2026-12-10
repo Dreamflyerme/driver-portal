@@ -1,5 +1,12 @@
 # Change log
 
+## Tidier driver list, Drivers page, and access requests on the board
+
+- **Message a driver** has a proper driver list instead of a cramped dropdown. Drivers are grouped as **On the app now**, **Will get a notification** and **Not reachable in the app**, with a search box and **On now** / **Reachable** filters. Each row shows the name, the depot, and the truck they're in when they're on the app. Driver numbers are no longer shown, but you can still search by them.
+- Picking a driver who can't be reached in the app shows a warning: they won't see it until they open the app, so phone them if it matters now.
+- New **Drivers** page (**Who's on now**, and **Drivers on now: N** on the board's toolbar): who's on the app right now with their truck and the depot they're running from, who will get a notification, and everyone else. Depot users see only their own depots' drivers.
+- **Driver access requests show on the dispatch board** for the regions being watched, with **Approve** and **Decline** buttons. PC notifications and on-duty phones also get an "Access request" alert.
+
 ## Open boards let the database sleep
 
 - Reads are remembered in the app's memory and wiped whenever anything is written, so an open dispatch board or driver screen that checks in with nothing new makes **no database calls**. Neon can go to sleep overnight even with boards left open, keeping within its free hours and 5 GB data allowance.
