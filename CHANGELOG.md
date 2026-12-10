@@ -1,5 +1,9 @@
 # Change log
 
+## Drivers can see past messages
+
+- Messages from Dispatch no longer vanish after **Got it**. They move to the driver's folded **Earlier** section (renamed from "Earlier requests") under **Messages from Dispatch**, with when it was sent and when they tapped Got it. They clear after 24 hours, like requests.
+
 ## Tidier dispatch board
 
 - Long driver notes and details are cut to two lines on a PC. Hover over one to see the full text in a pop-up.

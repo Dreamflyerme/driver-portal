@@ -1909,6 +1909,9 @@ BASE_TEMPLATE = """
   .driver-request .dr-reply{grid-column:1 / span 2;font-size:14px;background:#f1f5f9;border-radius:8px;padding:6px 8px;margin-top:4px}
   .driver-request .dr-more{padding:0 12px 12px}
   #driver-earlier > summary{cursor:pointer}
+  .earlier-heading{font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted,#64748b);margin:12px 0 8px}
+  .driver-past-message{border:1px solid #fde68a;border-left:5px solid #f59e0b;background:#fffbeb;border-radius:12px;padding:10px 12px}
+  .driver-past-message .dpm-body{font-weight:700;white-space:pre-wrap;margin-bottom:4px}
   .toast-stack{position:fixed;right:16px;bottom:16px;z-index:300;display:grid;gap:8px;max-width:380px}
   .toast-stack .flash{margin:0;box-shadow:0 10px 30px rgba(15,23,42,.2);animation:toast-out .5s ease 5s forwards}
   @keyframes toast-out{to{opacity:0;visibility:hidden}}
@@ -2728,8 +2731,10 @@ def driver_home():
       </section>
       <section class="panel driver-history-panel">
         <details id="driver-earlier">
-          <summary><h2 style="margin:0;display:inline;">Earlier requests <span id="driver-earlier-count" class="small">({{ earlier_items|length }})</span></h2></summary>
-          <p class="small" style="margin:8px 0;">Finished requests move here after {{ done_minutes }} minutes, and unanswered ones after {{ open_hours }} hours. Everything clears after 24 hours.</p>
+          <summary><h2 style="margin:0;display:inline;">Earlier <span id="driver-earlier-count" class="small">({{ earlier_items|length + past_messages|length }})</span></h2></summary>
+          <p class="small" style="margin:8px 0;">Messages you've tapped Got it on, finished requests (after {{ done_minutes }} minutes) and unanswered ones (after {{ open_hours }} hours). Everything clears after 24 hours.</p>
+          <div id="driver-past-messages">{% include 'driver_past_message_items' %}</div>
+          <h3 class="earlier-heading">Requests</h3>
           <div id="driver-earlier-list" class="driver-request-list">{% with items = earlier_items %}{% include 'driver_request_items' %}{% endwith %}</div>
         </details>
       </section>
@@ -2759,8 +2764,9 @@ def driver_home():
           if (messages.dataset.html !== data.messages_html) { messages.innerHTML = data.messages_html; messages.dataset.html = data.messages_html; }
           swapList("driver-open", data.open_html);
           swapList("driver-earlier-list", data.earlier_html);
+          swapList("driver-past-messages", data.past_messages_html);
           document.getElementById("driver-open-panel").hidden = data.open_count === 0;
-          document.getElementById("driver-earlier-count").textContent = `(${data.earlier_count})`;
+          document.getElementById("driver-earlier-count").textContent = `(${data.earlier_count + data.past_message_count})`;
         } catch (_) {}
       }
       async function deleteDriverRequest(requestId) {
@@ -2951,6 +2957,7 @@ def driver_home():
         top_items=[item for item in requests if item["on_top"]],
         earlier_items=[item for item in requests if not item["on_top"]],
         messages=driver_open_messages(user_id),
+        past_messages=driver_past_messages(user_id),
         done_minutes=DRIVER_DONE_VISIBLE_MINUTES,
         open_hours=DRIVER_OPEN_VISIBLE_HOURS,
     )
@@ -2987,6 +2994,19 @@ app.jinja_loader = ChoiceLoader(
       {% else %}
         <p class="small" style="margin:0;">Nothing here.</p>
       {% endfor %}
+    """,
+                "driver_past_message_items": """
+      {% if past_messages %}
+        <h3 class="earlier-heading">Messages from Dispatch</h3>
+        <div class="driver-request-list">
+          {% for message in past_messages %}
+            <div class="driver-past-message">
+              <div class="dpm-body">{{ message.body }}</div>
+              <div class="meta">{{ message.sender_name }} · {{ message.when }} · Got it {{ message.seen }}</div>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
     """,
                 "driver_message_items": """
       {% for message in messages %}
@@ -3165,6 +3185,7 @@ def driver_requests_api():
     requests = driver_request_rows(user_id)
     top = [item for item in requests if item["on_top"]]
     earlier = [item for item in requests if not item["on_top"]]
+    past_messages = driver_past_messages(user_id)
     response = jsonify({
         "ok": True,
         "requests": requests,
@@ -3173,6 +3194,8 @@ def driver_requests_api():
         "earlier_html": render_template_string("{% include 'driver_request_items' %}", items=earlier),
         "open_count": len(top),
         "earlier_count": len(earlier),
+        "past_messages_html": render_template_string("{% include 'driver_past_message_items' %}", past_messages=past_messages),
+        "past_message_count": len(past_messages),
     })
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -4680,6 +4703,24 @@ def message_driver_options():
         ORDER BY u.display_name, u.driver_number
         """
     ))
+
+
+def driver_past_messages(user_id):
+    """Messages the driver has already tapped Got it on, from the last 24 hours."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    items = rows_to_dicts(query_all(
+        """
+        SELECT id, sender_name, body, created_at, acknowledged_at
+        FROM driver_messages
+        WHERE driver_user_id = ? AND acknowledged_at IS NOT NULL AND created_at >= ?
+        ORDER BY id DESC
+        """,
+        (user_id, cutoff),
+    ))
+    for item in items:
+        item["when"] = format_local_datetime(item["created_at"])
+        item["seen"] = format_local_datetime(item["acknowledged_at"])[-5:]
+    return items
 
 
 def driver_open_messages(user_id):

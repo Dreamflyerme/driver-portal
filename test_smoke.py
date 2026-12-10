@@ -550,8 +550,16 @@ class DriverMessagesTest(PortalTestCase):
 
         message_id = portal.query_one("SELECT id FROM driver_messages")["id"]
         driver.post(f"/driver/messages/{message_id}/ack", headers={"X-Requested-With": "fetch"})
-        self.assertNotIn("Call the depot please", driver.get("/driver").get_data(as_text=True))
+        data = driver.get("/api/driver/requests").get_json()
+        self.assertNotIn("Call the depot please", data["messages_html"])
+        self.assertIn("Call the depot please", data["past_messages_html"])
+        self.assertEqual(data["past_message_count"], 1)
+        page = driver.get("/driver").get_data(as_text=True)
+        self.assertNotIn('data-message-id="%d"' % message_id, page)
+        self.assertIn("Call the depot please", page[page.index('id="driver-earlier"'):])
         self.assertIn("Got it ", dispatch.get("/dispatch/messages").get_data(as_text=True))
+        portal.execute("UPDATE driver_messages SET created_at = '2020-01-01T00:00:00Z'")
+        self.assertEqual(driver.get("/api/driver/requests").get_json()["past_message_count"], 0)
 
     def test_only_the_right_driver_can_clear_a_message(self):
         admin = self.client_for("admin", "admin123")
