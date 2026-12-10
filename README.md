@@ -23,7 +23,7 @@ On first run the app creates an admin account and demo driver/dispatch accounts.
 - `dispatch`: sends a driver a message (**Message a driver** on the board, or **Message driver** in a request's ⋯ menu), views incoming requests, saves default dispatcher regions, comments, acknowledges, and completes requests. On a PC, the board's **PC notifications** switch shows pop-ups (with optional sound) for new requests in chosen regions while the board is open in a tab.
 - `depot`: approves and manages drivers at their assigned depots, and can message those drivers (**Message a driver** on **Depot people**).
 - `dispatch` can also approve or decline driver access requests from the board (they show for the regions on the board).
-- `admin`: manages users, request buttons, dispatcher groups, and depots, and reads **Feedback**.
+- `admin`: manages request buttons, people, regions, depots and desks, and reads **Feedback**.
 
 Everyone else has a **Feedback** link in the top bar. What they send (with their name, truck and depot, device, and the page they were on) appears in **Feedback** for admins, with a red count of how many are waiting to be reviewed.
 
@@ -91,25 +91,32 @@ Changes to the `main` branch on GitHub deploy to Render automatically. Run the t
 - **Drivers and dispatchers:** the install guide is built into the app at `/install` (for example `https://driver-portal.onrender.com/install`). Text that link to new drivers. The login page links to it too.
 - **Owner:** [LOOKING_AFTER_IT.md](LOOKING_AFTER_IT.md) covers the free services, settings, and what to do when something goes wrong.
 
-## Refined driver flow editor
+## Admin
 
-The current version includes a mobile guided driver flow and an improved admin editor for nested questions.
+Admin has three tabs:
 
-Administrators can now:
+- **Request buttons**: the buttons drivers tap, in the order they see them. Move them with the arrows, switch each one **Showing** / **Hidden**, or **Add button** (it opens straight in the editor).
+- **People**: anyone waiting for access (with **Approve** / **Decline**), then everyone else, with a search box and filters. **Add a person** asks for role, name, login and a temporary password (**Make one** suggests one).
+- **Regions & depots**: which region each depot belongs to, the regions dispatchers watch, and saved **Desks** (sets of regions).
 
-- Add choice, Yes/No, short-text, number, and longer-note questions.
-- Reorder questions.
-- Set a question to appear only when an earlier choice equals a specified answer.
-- Rename questions without changing their stable internal key.
-- Duplicate an existing driver option before editing it.
+### Editing a request button
 
-Existing request schemas remain compatible. See `CHANGELOG.md` for the implemented changes.
+One page with one **Save** button (Ctrl+S works too):
+
+- Button text, colour, and whether drivers can see it.
+- **Questions**, asked one at a time: pick from options, Yes/No, short text, number, or longer note. Each can be optional.
+- **Follow-ups**: under any question with options, tap **+ an answer** to add a question that's only asked when that answer is picked. Follow-ups can have their own follow-ups. Deleting a question or option warns you and removes its follow-ups too.
+- Mark one text or number question as **the supply number** to fill the board's Supply No column.
+- What the driver sees after sending (**Sent**, **Sent → Acknowledged**, or **Sent → Acknowledged → Done**), and the note box heading.
+- A **phone preview** you can tap through like a driver.
+
+Questions keep their internal names when renamed, so requests already sent still read properly. **Make a copy** and **Delete for good** are at the bottom; hiding a button is usually better than deleting it.
 
 ## Driver access onboarding
 
 Drivers can select **Request access** on the login screen and enter their driver number, name, home depot, and password. The driver number becomes the username. The account remains inactive until approved.
 
-Administrators create users with the **Depot** role and assign their permitted depots in Admin > Users. Depot users then use **Depot access** to approve or reject only the pending driver accounts for those depots.
+Administrators create users with the **Depot** role and assign their permitted depots in Admin > People. Depot users then use **Depot access** to approve or reject only the pending driver accounts for those depots.
 
 ## Keeping the app awake (free)
 

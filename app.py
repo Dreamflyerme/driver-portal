@@ -1125,7 +1125,20 @@ def request_type_admin_rows():
         item["button_color"] = sanitize_color(item.get("button_color"))
         item["receipt_mode"] = receipt_mode_for_schema(schema)
         item["receipt_label"] = receipt_mode_label(item["receipt_mode"])
-        item["field_count"] = len(schema.get("fields", []))
+        fields = schema.get("fields", [])
+        item["field_count"] = len(fields)
+        follow = sum(1 for f in fields if f.get("show_when"))
+        main = len(fields) - follow
+        if not fields:
+            summary = "No questions, sends straight away"
+        else:
+            summary = f"{main} question{'' if main == 1 else 's'}"
+            if follow:
+                summary += f" + {follow} follow-up{'' if follow == 1 else 's'}"
+        if any(f.get("name") == "supply_number" for f in fields):
+            summary += " · asks supply no."
+        item["question_summary"] = summary
+        item["receipt_steps"] = {"none": "Sent", "ack_only": "Sent → Acknowledged", "ack_done": "Sent → Acknowledged → Done"}[item["receipt_mode"]]
         rows.append(item)
     return rows
 
@@ -1877,6 +1890,181 @@ BASE_TEMPLATE = """
     .record-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
     .routing-summary { color:var(--muted); font-size:13px; }
     .admin-list-head { display:grid; grid-template-columns:minmax(180px, 2fr) minmax(120px, 1fr) minmax(100px, .8fr) auto; gap:12px; padding:0 14px 5px; color:var(--muted); font-size:12px; font-weight:900; text-transform:uppercase; letter-spacing:.04em; }
+    /* ---- Admin: tabs and lists ---- */
+    .admin-hero { margin-bottom: 10px; }
+    .admin-tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin:0 0 18px; overflow-x:auto; scrollbar-width:none; }
+    .admin-tabs::-webkit-scrollbar { display:none; }
+    .admin-tabs a { border:0; border-radius:0; background:none; padding:11px 14px; font-weight:800; text-decoration:none; color:var(--muted); border-bottom:3px solid transparent; margin-bottom:-1px; white-space:nowrap; display:flex; gap:7px; align-items:center; }
+    .admin-tabs a.on { color:var(--ink); border-bottom-color:var(--blue); }
+    .admin-tabs a:hover { color:var(--ink); }
+    .tab-count { font-size:12px; font-weight:800; background:#e2e8f0; color:#334155; border-radius:999px; padding:2px 8px; }
+    .tab-count.warn { background:#fef3c7; color:#92400e; }
+    .js-tabs .admin-pane:not(.on) { display:none; }
+    .admin-pane { margin-bottom:28px; }
+    .pane-head { display:flex; justify-content:space-between; align-items:flex-end; gap:16px; flex-wrap:wrap; margin-bottom:14px; }
+    .pane-head h2 { margin:0 0 4px; }
+    .pane-head p { margin:0; }
+    .new-tile { display:flex; gap:8px; flex:1 1 320px; max-width:460px; }
+    .new-tile .btn { white-space:nowrap; }
+    .icon-btn { border:1px solid var(--line); background:#fff; border-radius:8px; min-width:34px; height:34px; padding:0 9px; font:inherit; font-size:14px; font-weight:800; cursor:pointer; color:var(--ink); }
+    .icon-btn:hover:not(:disabled) { background:#f1f5f9; }
+    .icon-btn:disabled { opacity:.3; cursor:default; }
+    .icon-btn.danger { color:var(--red); }
+    .link-btn { border:0; background:none; color:var(--blue); font:inherit; font-weight:800; font-size:14px; cursor:pointer; padding:6px 0; }
+    .tile-list { display:flex; flex-direction:column; gap:8px; }
+    .tile-row { display:grid; grid-template-columns:auto 150px minmax(0,1fr) auto auto; gap:14px; align-items:center; background:#fff; border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+    .tile-row.is-hidden .tile-chip { opacity:.35; filter:grayscale(.6); }
+    .tile-row.is-hidden .tile-info strong { color:var(--muted); }
+    .tile-order { display:flex; flex-direction:column; gap:4px; }
+    .tile-chip { color:#fff; text-decoration:none; font-weight:800; border-radius:8px; min-height:52px; padding:8px 10px; display:flex; align-items:center; justify-content:center; text-align:center; font-size:14px; line-height:1.15; }
+    .tile-info { display:flex; flex-direction:column; gap:2px; min-width:0; }
+    .tile-info a { text-decoration:none; }
+    .tile-info span { color:var(--muted); font-size:13px; }
+    .vis-toggle { display:inline-flex; align-items:center; gap:8px; border:1px solid var(--line); background:#f8fafc; color:var(--muted); border-radius:999px; padding:5px 12px 5px 5px; font:inherit; font-size:13px; font-weight:800; cursor:pointer; min-width:104px; }
+    .vis-toggle .knob { width:30px; height:18px; border-radius:999px; background:#cbd5e1; position:relative; flex:none; }
+    .vis-toggle .knob::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:#fff; transition:left .15s; }
+    .vis-toggle.on { color:#166534; background:#f0fdf4; border-color:#bbf7d0; }
+    .vis-toggle.on .knob { background:var(--green); }
+    .vis-toggle.on .knob::after { left:14px; }
+    .seg { display:inline-flex; flex-wrap:wrap; gap:4px; background:#f1f5f9; border-radius:10px; padding:4px; }
+    .seg button { border:0; background:none; font:inherit; font-size:14px; font-weight:700; padding:7px 11px; border-radius:7px; cursor:pointer; color:var(--muted); }
+    .seg button.on { background:#fff; color:var(--ink); box-shadow:0 1px 3px rgba(15,23,42,.12); }
+    .switch-row { display:flex; gap:10px; align-items:flex-start; font-weight:400; cursor:pointer; margin:4px 0 12px; }
+    .switch-row input { width:20px; height:20px; min-height:0; margin:1px 0 0; flex:none; accent-color:var(--green); }
+    .switch-row span { display:flex; flex-direction:column; }
+    .switch-row small { color:var(--muted); font-size:13px; }
+    .grid.two-even { grid-template-columns:repeat(2, minmax(0,1fr)); }
+    .people-tools { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+    .people-tools input { flex:1 1 240px; max-width:360px; }
+    .people-group { margin-bottom:16px; }
+    .people-group h3 { margin:0 0 6px; font-size:15px; color:var(--muted); }
+    .access-panel { border-color:#fed7aa; background:#fffaf5; margin-bottom:18px; }
+    .access-panel h2 { font-size:18px; }
+    .add-person { margin-bottom:16px; }
+    .nowrap { flex-wrap:nowrap; }
+    .record-actions .spacer { flex:1; }
+    .reset-pass > summary { list-style:none; }
+    .reset-pass > summary::-webkit-details-marker { display:none; }
+    .reset-pass[open] { flex-basis:100%; }
+    .reset-pass form { margin-top:8px; }
+    .reset-pass input { max-width:240px; }
+    .depot-access { margin-top:10px; }
+    .depot-access .btn { margin-top:8px; }
+    .setup-grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:16px; align-items:start; }
+    .setup-grid .panel + .panel { margin-top:16px; }
+    .setup-grid h3 { margin-bottom:4px; }
+    .setup-row > summary { grid-template-columns:minmax(0,1fr) auto auto auto; }
+    .add-inline { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+    .add-inline input { flex:1 1 160px; }
+    .add-inline select { flex:0 1 160px; }
+    .add-desk { margin-top:12px; }
+    .add-desk > summary { list-style:none; width:max-content; }
+    .add-desk > summary::-webkit-details-marker { display:none; }
+
+    /* ---- Admin: request button editor ---- */
+    .tile-hero { margin-bottom:12px; }
+    .back-link { display:inline-block; text-decoration:none; color:var(--blue); font-weight:800; margin-bottom:8px; font-size:14px; }
+    .tile-editor { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:18px; align-items:start; padding-bottom:80px; }
+    .tile-main { display:flex; flex-direction:column; gap:16px; min-width:0; }
+    .tile-settings { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:0 16px; }
+    .tile-settings .switch-row { grid-column:1/-1; }
+    .swatches { display:flex; flex-wrap:wrap; gap:6px; }
+    .swatch { width:34px; height:34px; border-radius:8px; border:2px solid #fff; box-shadow:0 0 0 1px var(--line); cursor:pointer; padding:0; position:relative; margin:0; }
+    .swatch.on { box-shadow:0 0 0 3px var(--ink); }
+    .swatch.custom { display:flex; align-items:center; justify-content:center; background:#f1f5f9; color:var(--muted); font-weight:900; font-size:18px; overflow:hidden; }
+    .swatch.custom.on { color:#fff; }
+    .swatch.custom input { position:absolute; inset:0; opacity:0; cursor:pointer; width:100%; height:100%; padding:0; min-height:0; }
+    .q-tree { display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
+    .q-empty { border:1px dashed #cbd5e1; border-radius:10px; padding:16px; color:var(--muted); text-align:center; }
+    .q-card { border:1px solid var(--line); border-radius:10px; background:#fff; }
+    .q-card.open { border-color:#93c5fd; box-shadow:0 0 0 3px #dbeafe; }
+    .q-head { display:flex; align-items:center; gap:10px; padding:8px 10px; }
+    .q-num { flex:none; min-width:30px; height:30px; padding:0 6px; border-radius:999px; background:#eff6ff; color:var(--blue-dark); font-weight:900; font-size:13px; display:flex; align-items:center; justify-content:center; }
+    .q-title { flex:1; min-width:0; text-align:left; border:0; background:none; font:inherit; font-weight:800; cursor:pointer; padding:4px 0; color:var(--ink); display:flex; flex-direction:column; overflow-wrap:anywhere; }
+    .q-label.untitled { font-style:italic; color:var(--muted); }
+    .q-title small { color:var(--muted); font-weight:600; font-size:12px; }
+    .q-tools { display:flex; gap:4px; flex:none; }
+    .q-body { padding:4px 14px 12px; border-top:1px solid var(--line); background:#fbfdff; }
+    .q-body .field { margin:10px 0; }
+    .q-warn { margin:0 10px 8px; padding:8px 10px; border-radius:8px; background:#fef3c7; color:#92400e; font-size:13px; }
+    .opt-list { display:flex; flex-direction:column; gap:6px; }
+    .opt-row { display:flex; gap:4px; align-items:center; }
+    .opt-row input { min-height:38px; padding:8px 10px; }
+    .branch { margin:0 10px 8px 24px; padding-left:12px; border-left:3px solid #bfdbfe; display:flex; flex-direction:column; gap:6px; }
+    .branch-label { font-size:13px; color:var(--blue-dark); padding-top:4px; }
+    .follow-add { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:0 10px 10px 50px; font-size:13px; color:var(--muted); }
+    .chip-btn { border:1px dashed #93c5fd; background:#fff; color:var(--blue-dark); border-radius:999px; padding:4px 10px; font:inherit; font-size:13px; font-weight:700; cursor:pointer; }
+    .chip-btn:hover { background:#eff6ff; }
+    .receipt-cards { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; }
+    .receipt-card { display:flex; gap:8px; border:1px solid var(--line); border-radius:10px; padding:10px; cursor:pointer; font-weight:400; margin:0; }
+    .receipt-card:has(input:checked) { border-color:var(--blue); background:#eff6ff; }
+    .receipt-card input { width:18px; height:18px; min-height:0; margin:2px 0 0; flex:none; }
+    .receipt-card span { display:flex; flex-direction:column; gap:2px; }
+    .receipt-card small { color:var(--muted); font-size:12px; line-height:1.3; }
+    .danger-zone { box-shadow:none; }
+    .tile-side { position:sticky; top:84px; }
+    .phone-preview { border:10px solid #1e293b; border-radius:28px; background:#f8fafc; overflow:hidden; box-shadow:var(--shadow); }
+    .phone-top { background:#1e293b; color:#cbd5e1; font-size:12px; padding:0 4px 8px; display:flex; justify-content:space-between; }
+    .phone-top .link-btn { color:#93c5fd; font-size:12px; padding:0; }
+    .phone-screen { min-height:440px; padding:16px 14px; display:flex; flex-direction:column; gap:8px; }
+    .p-h { font-weight:900; font-size:18px; margin-bottom:4px; }
+    .p-tile { border:0; border-radius:10px; color:#fff; font:inherit; font-weight:800; font-size:16px; min-height:72px; padding:10px; cursor:pointer; }
+    .p-hidden { font-size:12px; color:var(--red); text-align:center; }
+    .p-bar { display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--muted); }
+    .p-back { border:1px solid var(--line); background:#fff; border-radius:8px; padding:5px 10px; font:inherit; font-size:13px; font-weight:700; cursor:pointer; }
+    .p-title { font-weight:900; font-size:17px; }
+    .p-q { font-weight:800; font-size:16px; margin:6px 0 2px; }
+    .p-opt { font-size:12px; color:var(--muted); font-weight:600; }
+    .p-ans { border:2px solid #cbd5e1; background:#fff; border-radius:10px; min-height:50px; font:inherit; font-weight:800; cursor:pointer; padding:8px; }
+    .p-ans.on { border-color:var(--blue); background:#eff6ff; }
+    .p-skip, .p-next, .p-send { border:0; border-radius:10px; min-height:46px; font:inherit; font-weight:800; cursor:pointer; }
+    .p-skip { background:#fff; border:1px solid var(--line); }
+    .p-next { background:var(--blue); color:#fff; }
+    .p-send { background:var(--green); color:#fff; margin-top:auto; }
+    .p-in { min-height:46px; }
+    .p-review { background:#fff; border:1px solid var(--line); border-radius:10px; padding:10px; font-size:13px; }
+    .p-review p { margin:0; }
+    .p-row { display:flex; justify-content:space-between; gap:8px; padding:4px 0; border-bottom:1px solid #f1f5f9; }
+    .p-row span { color:var(--muted); }
+    .p-note-label { font-weight:800; margin-top:8px; }
+    .p-note { height:46px; border:1px solid #cbd5e1; border-radius:8px; margin-top:4px; }
+    .p-done { font-size:20px; font-weight:900; color:var(--green); text-align:center; margin-top:60px; }
+    .p-small { text-align:center; font-size:13px; }
+    .center { text-align:center; }
+    .save-bar { position:fixed; left:0; right:0; bottom:0; background:rgba(255,255,255,.96); border-top:1px solid var(--line); z-index:20; backdrop-filter:blur(8px); }
+    .save-bar.dirty { background:#fffbeb; border-top-color:#fcd34d; }
+    .save-inner { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:62px; }
+    .save-state { font-weight:700; color:var(--muted); font-size:14px; }
+    .save-bar.dirty .save-state { color:#92400e; }
+    .save-state.good { color:var(--green); }
+    .save-state.bad { color:var(--red); }
+    @media (max-width: 900px) {
+      .tile-editor { grid-template-columns:1fr; }
+      .tile-side { position:static; max-width:360px; margin:0 auto; width:100%; }
+      .setup-grid { grid-template-columns:1fr; }
+    }
+    @media (max-width: 640px) {
+      .tile-row { grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:"order chip vis" "order info edit"; gap:8px 10px; }
+      .tile-order { grid-area:order; }
+      .tile-chip { grid-area:chip; min-height:44px; }
+      .tile-info { grid-area:info; }
+      .tile-info strong { display:none; }
+      .tile-vis { grid-area:vis; }
+      .tile-row > .btn { grid-area:edit; }
+      .vis-toggle { min-width:0; }
+      .tile-settings, .grid.two-even, .receipt-cards { grid-template-columns:1fr; }
+      .new-tile { max-width:none; }
+      .q-head { flex-wrap:wrap; }
+      .q-title { flex-basis:calc(100% - 44px); }
+      .q-tools { margin-left:40px; }
+      .q-tools .icon-btn { min-width:34px; padding:0 8px; }
+      .branch { margin-left:10px; }
+      .follow-add { padding-left:10px; }
+      .seg button { padding:6px 9px; font-size:13px; }
+      .admin-tabs { flex-wrap:nowrap !important; gap:0; }
+      .admin-tabs a { padding:10px 9px; font-size:14px; }
+      .admin-tabs a[data-tab="buttons"] .tab-count { display:none; }
+    }
     .user-role-group, .driver-depot-group { border:1px solid var(--line); border-radius:14px; margin:10px 0; background:rgba(255,255,255,.5); overflow:hidden; }
     .user-role-group > summary, .driver-depot-group > summary { cursor:pointer; list-style:none; padding:13px 14px; font-weight:900; display:flex; align-items:center; justify-content:space-between; gap:10px; }
     .user-role-group > summary::-webkit-details-marker, .driver-depot-group > summary::-webkit-details-marker { display:none; }
@@ -2960,10 +3148,13 @@ def driver_home():
       let answers = {};
       let submitting = false;
 
-      function fieldVisible(field) {
+      function fieldVisible(field, depth = 0) {
         const condition = field.show_when;
         if (!condition) return true;
-        return answers[condition.field] === condition.equals;
+        if (answers[condition.field] !== condition.equals || depth > 20) return false;
+        // A follow-up only counts if the question it follows is itself being asked.
+        const parent = ((selectedType.form_schema || {}).fields || []).find((item) => item.name === condition.field);
+        return parent ? fieldVisible(parent, depth + 1) : true;
       }
       function refreshVisibleFields() {
         visibleFields = ((selectedType && selectedType.form_schema && selectedType.form_schema.fields) || []).filter(fieldVisible);
@@ -5618,309 +5809,330 @@ def admin_dashboard():
     """)
     pending_by_depot = {row["home_depot_id"]: row["pending_count"] for row in pending_rows}
     total_pending = sum(pending_by_depot.values())
-    categorized_body = """
-    <section class="hero">
+    admin_body = """
+    <section class="hero admin-hero">
       <div>
         <h1>Admin</h1>
-        <p>Manage people, driver flows, dispatcher desks, queues and depot routing.</p>
+        <p>Set up the buttons drivers tap, who can log in, and how depots route to Dispatch.</p>
       </div>
     </section>
 
-    {% if total_pending %}
-      <section class="panel" style="border-color:#fed7aa;background:#fffaf5;">
-        <h2 style="margin-bottom:6px;">Pending driver approvals <span class="status-badge pending">{{ total_pending }}</span></h2>
-        <div class="pending-overview">
-          {% for depot in depots_all if pending_by_depot.get(depot.id, 0) %}
-            <a class="pending-link" href="#admin-driver-depot-{{ depot.id }}"><span>{{ depot.name }}</span><span class="pending-count">{{ pending_by_depot.get(depot.id, 0) }}</span></a>
-          {% endfor %}
-          {% if pending_by_depot.get(None, 0) %}<span class="pending-link">Unassigned depot <span class="pending-count">{{ pending_by_depot.get(None, 0) }}</span></span>{% endif %}
-        </div>
-      </section>
-    {% endif %}
+    <nav class="admin-tabs" id="admin-tabs">
+      <a href="#buttons" data-tab="buttons">Request buttons <span class="tab-count">{{ request_types|length }}</span></a>
+      <a href="#users" data-tab="users">People {% if access_requests %}<span class="tab-count warn">{{ access_requests|length }} waiting</span>{% else %}<span class="tab-count">{{ users|length }}</span>{% endif %}</a>
+      <a href="#setup" data-tab="setup">Regions &amp; depots</a>
+    </nav>
 
-    <details id="users" class="panel admin-section" open>
-      <summary>Users <span class="small">{{ users|length }}</span></summary><div class="field" style="margin-top:12px;"><label for="admin-driver-search">Search driver number or name</label><input id="admin-driver-search" type="search" placeholder="Start typing..."></div>
-      <details class="admin-create">
-        <summary class="btn secondary compact" style="width:max-content;">Add user</summary>
-        <form method="post" action="{{ url_for('admin_create_user') }}" class="grid three" style="margin-top:12px;">
-          <div class="field"><label>Username</label><input name="username" required></div>
-          <div class="field"><label>Display name</label><input name="display_name" required></div>
-          <div class="field"><label>Role</label><select name="role"><option value="driver">Driver</option><option value="dispatch">Dispatch</option><option value="depot">Depot</option><option value="admin">Admin</option></select></div>
-          <div class="field"><label>Temporary password</label><input name="password" required></div>
-          <div class="field" style="align-self:end;"><button class="btn" type="submit">Create user</button></div>
+    {# ===================== REQUEST BUTTONS ===================== #}
+    <section class="admin-pane" data-pane="buttons">
+      <div class="pane-head">
+        <div>
+          <h2>Request buttons</h2>
+          <p>What drivers see on their phone, top to bottom. Hidden buttons stay here so you can bring them back.</p>
+        </div>
+        <form class="new-tile" method="post" action="{{ url_for('admin_create_request_type') }}">
+          <input name="label" placeholder="New button, e.g. Road closed" maxlength="60" required aria-label="New button name">
+          <button class="btn" type="submit">Add button</button>
         </form>
-      </details>
+      </div>
+      <div class="tile-list">
+        {% for item in request_types %}
+          <div class="tile-row{% if not item.active %} is-hidden{% endif %}">
+            <div class="tile-order">
+              <form method="post" action="{{ url_for('admin_move_request_type', type_id=item.id, direction='up') }}"><button class="icon-btn" type="submit" title="Move up" {% if loop.first %}disabled{% endif %}>↑</button></form>
+              <form method="post" action="{{ url_for('admin_move_request_type', type_id=item.id, direction='down') }}"><button class="icon-btn" type="submit" title="Move down" {% if loop.last %}disabled{% endif %}>↓</button></form>
+            </div>
+            <a class="tile-chip" href="{{ url_for('admin_edit_request_type', type_id=item.id) }}" style="background:{{ item.button_color }};">{{ item.label }}</a>
+            <div class="tile-info">
+              <a href="{{ url_for('admin_edit_request_type', type_id=item.id) }}"><strong>{{ item.label }}</strong></a>
+              <span>{{ item.question_summary }}</span>
+              <span>Driver sees: {{ item.receipt_steps }}</span>
+            </div>
+            <form method="post" action="{{ url_for('admin_toggle_request_type', type_id=item.id) }}" class="tile-vis">
+              <button type="submit" class="vis-toggle{% if item.active %} on{% endif %}" title="{{ 'Hide from drivers' if item.active else 'Show to drivers' }}"><span class="knob"></span>{{ 'Showing' if item.active else 'Hidden' }}</button>
+            </form>
+            <a class="btn ghost compact" href="{{ url_for('admin_edit_request_type', type_id=item.id) }}">Edit</a>
+          </div>
+        {% else %}
+          <div class="item"><p>No request buttons yet. Add one above.</p></div>
+        {% endfor %}
+      </div>
+    </section>
+
+    {# ===================== PEOPLE ===================== #}
+    <section class="admin-pane" data-pane="users" id="users-pane">
+      {% if access_requests %}
+        <div class="panel access-panel">
+          <h2>Waiting for access <span class="tab-count warn">{{ access_requests|length }}</span></h2>
+          {% for req in access_requests %}
+            <div class="access-row">
+              <span><strong>{{ req.display_name }}</strong> · Driver {{ req.driver_number or '?' }} · {{ req.depot_name or 'No depot' }} <small>{{ req.ago }}</small></span>
+              <form method="post" action="{{ url_for('dispatch_access_decision', user_id=req.id, action='approve') }}"><input type="hidden" name="return_to" value="{{ url_for('admin_dashboard') }}#users"><button class="btn green compact" type="submit">Approve</button></form>
+              <form method="post" action="{{ url_for('dispatch_access_decision', user_id=req.id, action='reject') }}" data-msg="Decline {{ req.display_name }}?" onsubmit="return confirm(this.dataset.msg);"><input type="hidden" name="return_to" value="{{ url_for('admin_dashboard') }}#users"><button class="btn ghost compact" type="submit">Decline</button></form>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      <div class="pane-head">
+        <div>
+          <h2>People</h2>
+          <p>Tap someone to change their details, reset their password, or switch them off.</p>
+        </div>
+        <button class="btn" type="button" id="add-person-btn">Add a person</button>
+      </div>
+
+      <form method="post" action="{{ url_for('admin_create_user') }}" class="panel add-person" id="add-person" hidden>
+        <h3>Add a person</h3>
+        <div class="grid three">
+          <div class="field"><label>What do they do?</label>
+            <select name="role" data-role-select>
+              <option value="driver">Driver</option>
+              <option value="dispatch">Dispatcher</option>
+              <option value="depot">Depot staff (sees their depots, can message drivers)</option>
+              <option value="admin">Admin (everything)</option>
+            </select></div>
+          <div class="field"><label>Name</label><input name="display_name" required placeholder="e.g. Sam Taylor"></div>
+          <div class="field"><label data-username-label>Driver number</label><input name="username" required autocomplete="off" placeholder="They log in with this"></div>
+          <div class="field"><label>Temporary password</label>
+            <div class="inline nowrap"><input name="password" required autocomplete="off" id="new-pass"><button class="btn ghost compact" type="button" id="make-pass">Make one</button></div>
+            <small class="small">They'll be asked to change it the first time they log in.</small></div>
+        </div>
+        <div class="inline"><button class="btn" type="submit">Add person</button><button class="btn ghost" type="button" id="add-person-cancel">Cancel</button></div>
+      </form>
+
+      <div class="people-tools">
+        <input id="people-search" type="search" placeholder="Search name or driver number" aria-label="Search people">
+        <div class="seg" id="people-filter">
+          <button type="button" data-filter="all" class="on">Everyone</button>
+          <button type="button" data-filter="driver">Drivers</button>
+          <button type="button" data-filter="dispatch">Dispatch</button>
+          <button type="button" data-filter="depot">Depot</button>
+          <button type="button" data-filter="admin">Admins</button>
+          <button type="button" data-filter="off">Switched off</button>
+        </div>
+      </div>
+
       {% macro user_record(item) %}
-        <details class="compact-record" data-driver-search="{{ (item.display_name ~ ' ' ~ item.username ~ ' ' ~ (item.driver_number or ''))|lower }}">
+        <details class="compact-record person" data-role="{{ item.effective_role }}" data-on="{{ 1 if item.active else 0 }}" data-search="{{ (item.display_name ~ ' ' ~ item.username ~ ' ' ~ (item.driver_number or ''))|lower }}">
           <summary>
             <span class="record-title"><strong>{{ item.display_name }}</strong><span>{{ item.username }}</span></span>
-            <span>{{ item.home_depot_name or item.effective_role|title }}</span>
-            <span class="status-badge {{ 'active' if item.active else ('pending' if item.access_status == 'pending' else 'inactive') }}">{{ 'Active' if item.active else ('Pending' if item.access_status == 'pending' else 'Inactive') }}</span>
+            <span>{% if item.effective_role == 'driver' %}{{ item.home_depot_name or 'No home depot' }}{% elif item.effective_role == 'depot' %}{{ item.depot_ids|length }} depot{{ '' if item.depot_ids|length == 1 else 's' }}{% else %}{{ {'dispatch':'Dispatcher','admin':'Admin'}[item.effective_role] }}{% endif %}</span>
+            <span class="status-badge {{ 'active' if item.active else ('pending' if item.access_status == 'pending' else 'inactive') }}">{{ 'Active' if item.active else ('Waiting' if item.access_status == 'pending' else 'Switched off') }}</span>
           </summary>
           <div class="record-body">
             <form id="user-save-{{ item.id }}" method="post" action="{{ url_for('admin_update_user', user_id=item.id) }}" class="grid three">
-              <div class="field"><label>Username / driver number</label><input name="username" value="{{ item.username }}" required></div>
-              <div class="field"><label>Display name</label><input name="display_name" value="{{ item.display_name }}" required></div>
-              <div class="field"><label>Role</label><select name="role">{% for role in ['driver','dispatch','depot','admin'] %}<option value="{{ role }}" {% if item.effective_role == role %}selected{% endif %}>{{ role|title }}</option>{% endfor %}</select></div><div class="field"><label>Home depot (drivers)</label><select name="home_depot_id"><option value="">Unassigned</option>{% for depot in depots_all %}<option value="{{ depot.id }}" {% if item.home_depot_id == depot.id %}selected{% endif %}>{{ depot.name }}</option>{% endfor %}</select></div><div class="field"><label>Default desk profile (dispatch)</label><select name="default_desk_profile_id"><option value="">No default profile</option>{% for profile in desk_profiles %}<option value="{{ profile.id }}" {% if item.default_desk_profile_id == profile.id %}selected{% endif %}>{{ profile.name }}</option>{% endfor %}</select></div>
+              <div class="field"><label>Name</label><input name="display_name" value="{{ item.display_name }}" required></div>
+              <div class="field"><label>Logs in as</label><input name="username" value="{{ item.username }}" required></div>
+              <div class="field"><label>Role</label><select name="role" data-role-select>{% for role, name in [('driver','Driver'),('dispatch','Dispatcher'),('depot','Depot staff'),('admin','Admin')] %}<option value="{{ role }}" {% if item.effective_role == role %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
+              <div class="field" data-for-role="driver"><label>Home depot</label><select name="home_depot_id"><option value="">None</option>{% for depot in depots_all %}<option value="{{ depot.id }}" {% if item.home_depot_id == depot.id %}selected{% endif %}>{{ depot.name }}</option>{% endfor %}</select></div>
+              <div class="field" data-for-role="dispatch"><label>Usual desk</label><select name="default_desk_profile_id"><option value="">None, they pick each time</option>{% for profile in desk_profiles %}<option value="{{ profile.id }}" {% if item.default_desk_profile_id == profile.id %}selected{% endif %}>{{ profile.name }}</option>{% endfor %}</select></div>
             </form>
             {% if item.effective_role == 'depot' %}
-              <details style="margin-top:12px;">
-                <summary class="btn ghost compact" style="width:max-content;">Assigned depots ({{ item.depot_ids|length }})</summary>
-                <form method="post" action="{{ url_for('admin_assign_user_depots', user_id=item.id) }}" style="margin-top:10px;">
-                  <div class="choice-tiles">{% for depot in depots_all %}<label class="chip"><input type="checkbox" name="depot_id" value="{{ depot.id }}" style="width:auto;min-height:0;" {% if depot.id in item.depot_ids %}checked{% endif %}> {{ depot.name }}</label>{% endfor %}</div>
-                  <button class="btn secondary compact" type="submit" style="margin-top:10px;">Save depot access</button>
-                </form>
-              </details>
+              <form method="post" action="{{ url_for('admin_assign_user_depots', user_id=item.id) }}" class="depot-access">
+                <label>Depots they look after</label>
+                <div class="choice-tiles">{% for depot in depots_all %}<label class="chip"><input type="checkbox" name="depot_id" value="{{ depot.id }}" style="width:auto;min-height:0;" {% if depot.id in item.depot_ids %}checked{% endif %}> {{ depot.name }}</label>{% endfor %}</div>
+                <button class="btn secondary compact" type="submit">Save depots</button>
+              </form>
             {% endif %}
             <div class="record-actions">
-              <button class="btn secondary" form="user-save-{{ item.id }}" type="submit">Save details</button>
-              <details><summary class="btn amber" style="list-style:none;">Reset password</summary><form method="post" action="{{ url_for('admin_reset_password', user_id=item.id) }}" class="inline" style="margin-top:8px;"><input name="password" placeholder="New password" required style="width:180px;"><button class="btn amber" type="submit">Apply</button></form></details>
-              <form method="post" action="{{ url_for('admin_toggle_user', user_id=item.id) }}"><button class="btn ghost" type="submit">{{ 'Make inactive' if item.active else 'Make active' }}</button></form>
-              <form method="post" action="{{ url_for('admin_delete_user', user_id=item.id) }}" onsubmit="return confirm('Delete this user? Existing request history will remain.');"><button class="btn red" type="submit">Delete</button></form>
+              <button class="btn" form="user-save-{{ item.id }}" type="submit">Save</button>
+              <details class="reset-pass"><summary class="btn ghost">Reset password</summary><form method="post" action="{{ url_for('admin_reset_password', user_id=item.id) }}" class="inline"><input name="password" placeholder="New temporary password" required autocomplete="off"><button class="btn amber" type="submit">Set it</button></form></details>
+              <span class="spacer"></span>
+              <form method="post" action="{{ url_for('admin_toggle_user', user_id=item.id) }}"><button class="btn ghost" type="submit">{{ 'Switch off' if item.active else 'Switch back on' }}</button></form>
+              <form method="post" action="{{ url_for('admin_delete_user', user_id=item.id) }}" data-msg="Delete {{ item.display_name }} for good? Requests they sent are kept. To just stop them logging in, use Switch off instead." onsubmit="return confirm(this.dataset.msg);"><button class="btn red" type="submit">Delete</button></form>
             </div>
           </div>
         </details>
       {% endmacro %}
 
-      {% for role_key, role_label in [('admin','Admins'), ('dispatch','Dispatch'), ('depot','Depot users')] %}
-        {% set role_users = users|selectattr('effective_role', 'equalto', role_key)|list %}
-        <details class="user-role-group" {% if role_key == 'admin' %}open{% endif %}>
-          <summary>{{ role_label }} <span class="small">{{ role_users|length }}</span></summary>
-          {% if role_users %}{% for item in role_users %}{{ user_record(item) }}{% endfor %}{% else %}<p class="small empty-group">No {{ role_label|lower }}.</p>{% endif %}
-        </details>
-      {% endfor %}
-
       {% set drivers = users|selectattr('effective_role', 'equalto', 'driver')|list %}
-      <details class="user-role-group" open>
-        <summary>Drivers <span class="small">{{ drivers|length }}</span></summary>
+      <div class="people-list" id="people-list">
+        {% for role_key, role_label in [('admin','Admins'), ('dispatch','Dispatchers'), ('depot','Depot staff')] %}
+          {% set role_users = users|selectattr('effective_role', 'equalto', role_key)|list %}
+          {% if role_users %}
+            <div class="people-group"><h3>{{ role_label }} <span class="small">{{ role_users|length }}</span></h3>{% for item in role_users %}{{ user_record(item) }}{% endfor %}</div>
+          {% endif %}
+        {% endfor %}
         {% for depot in depots_all %}
           {% set depot_drivers = drivers|selectattr('home_depot_id', 'equalto', depot.id)|list %}
           {% if depot_drivers %}
-            <details id="admin-driver-depot-{{ depot.id }}" class="driver-depot-group" {% if pending_by_depot.get(depot.id, 0) %}open{% endif %}>
-              <summary><span>{{ depot.name }}</span><span class="small">{{ depot_drivers|length }}</span>{% if pending_by_depot.get(depot.id, 0) %}<span class="status-badge pending">{{ pending_by_depot.get(depot.id, 0) }} pending</span>{% endif %}</summary>
-              {% for item in depot_drivers %}{{ user_record(item) }}{% endfor %}
-            </details>
+            <div class="people-group" id="admin-driver-depot-{{ depot.id }}"><h3>Drivers · {{ depot.name }} <span class="small">{{ depot_drivers|length }}</span></h3>{% for item in depot_drivers %}{{ user_record(item) }}{% endfor %}</div>
           {% endif %}
         {% endfor %}
         {% set unassigned_drivers = drivers|selectattr('home_depot_id', 'none')|list %}
         {% if unassigned_drivers %}
-          <details class="driver-depot-group">
-            <summary>Unassigned depot <span class="small">{{ unassigned_drivers|length }}</span></summary>
-            {% for item in unassigned_drivers %}{{ user_record(item) }}{% endfor %}
-          </details>
+          <div class="people-group"><h3>Drivers · no home depot <span class="small">{{ unassigned_drivers|length }}</span></h3>{% for item in unassigned_drivers %}{{ user_record(item) }}{% endfor %}</div>
         {% endif %}
-        {% if not drivers %}<p class="small empty-group">No drivers.</p>{% endif %}
-      </details>
-    </details>
+        <p class="small empty-group" id="people-none" hidden>Nobody matches.</p>
+      </div>
+    </section>
 
-    <details id="driver-flows" class="panel admin-section" open>
-      <summary>Driver flows <span class="small">{{ request_types|length }}</span></summary>
-      <details class="admin-create"><summary class="btn secondary compact" style="width:max-content;">Add driver flow</summary>
-        <form method="post" action="{{ url_for('admin_create_request_type') }}" class="grid three" style="margin-top:12px;">
-          <div class="field"><label>Button label</label><input name="label" required></div><div class="field"><label>Colour</label><input name="button_color" type="color" value="#2563eb"></div><div class="field"><label>Sort</label><input name="sort_order" type="number" value="100"></div>
-          <div class="field"><label>Driver receipt</label><select name="receipt_mode"><option value="none">No driver receipt</option><option value="ack_only">Acknowledge only</option><option value="ack_done">Acknowledge + done</option></select></div><div class="field" style="align-self:end;"><button class="btn" type="submit">Add flow</button></div>
-        </form>
-      </details>
-      <div class="flow-tile-grid">{% for item in request_types %}<a class="flow-preview" href="{{ url_for('admin_edit_request_type', type_id=item.id) }}" style="background:{{ item.button_color }};">{{ item.label }}</a>{% endfor %}</div>
-    </details>
+    {# ===================== REGIONS & DEPOTS ===================== #}
+    <section class="admin-pane" data-pane="setup">
+      <div class="pane-head"><div><h2>Regions &amp; depots</h2><p>Each depot belongs to a region. Dispatchers pick the regions they're watching, and see requests from those depots.</p></div></div>
 
-    <details id="desk-profiles" class="panel admin-section">
-      <summary>Dispatcher desk profiles <span class="small">{{ desk_profiles|length }}</span></summary>
-      <details class="admin-create"><summary class="btn secondary compact" style="width:max-content;">Add desk profile</summary>
-        <form method="post" action="{{ url_for('admin_create_desk_profile') }}" class="grid three" style="margin-top:12px;">
-          <div class="field"><label>Desk name</label><input name="name" required></div><div class="field"><label>Description</label><input name="description"></div><div class="field"><label>Sort</label><input name="sort_order" type="number" value="100"></div>
-          <div class="field" style="grid-column:1/-1;"><label>Queues</label><div class="choice-tiles">{% for group in groups_all %}<label class="chip"><input type="checkbox" name="group_id" value="{{ group.id }}" style="width:auto;min-height:0;"> {{ group.name }}</label>{% endfor %}</div></div>
-          <div><button class="btn" type="submit">Add desk</button></div>
-        </form>
-      </details>
-      {% for profile in desk_profiles %}
-        <details class="compact-record">
-          <summary><span class="record-title"><strong>{{ profile.name }}</strong><span>{{ profile.description or 'No description' }}</span></span><span>{{ profile.group_ids|length }} queue{{ '' if profile.group_ids|length == 1 else 's' }}</span><span class="status-badge {{ 'active' if profile.active else 'inactive' }}">{{ 'Active' if profile.active else 'Inactive' }}</span></summary>
-          <div class="record-body"><form id="desk-save-{{ profile.id }}" method="post" action="{{ url_for('admin_update_desk_profile', profile_id=profile.id) }}" class="grid three">
-            <div class="field"><label>Name</label><input name="name" value="{{ profile.name }}" required></div><div class="field"><label>Description</label><input name="description" value="{{ profile.description or '' }}"></div><div class="field"><label>Sort</label><input name="sort_order" type="number" value="{{ profile.sort_order }}"></div>
-            <div class="field" style="grid-column:1/-1;"><label>Queues</label><div class="choice-tiles">{% for group in groups_all %}<label class="chip"><input type="checkbox" name="group_id" value="{{ group.id }}" style="width:auto;min-height:0;" {% if group.id in profile.group_ids %}checked{% endif %}> {{ group.name }}</label>{% endfor %}</div></div>
-            <label class="chip"><input type="checkbox" name="active" style="width:auto;min-height:0;" {% if profile.active %}checked{% endif %}> Active</label>
-          </form><div class="record-actions"><button class="btn secondary" form="desk-save-{{ profile.id }}" type="submit">Save desk</button><form method="post" action="{{ url_for('admin_delete_desk_profile', profile_id=profile.id) }}" onsubmit="return confirm('Delete this desk profile?');"><button class="btn red" type="submit">Delete</button></form></div></div>
-        </details>
-      {% endfor %}
-    </details>
+      <div class="setup-grid">
+        <div class="panel" id="depots">
+          <h3>Depots</h3>
+          <p class="small">Drivers pick their depot at the start of a shift. Requests go to that depot's region.</p>
+          {% for depot in depots_all %}
+            <details class="compact-record setup-row">
+              <summary><span class="record-title"><strong>{{ depot.name }}</strong><span>→ {{ depot.group_name or 'No region' }}</span></span>{% if pending_by_depot.get(depot.id, 0) %}<span class="status-badge pending">{{ pending_by_depot.get(depot.id, 0) }} waiting</span>{% else %}<span></span>{% endif %}<span class="status-badge {{ 'active' if depot.active else 'inactive' }}">{{ 'In use' if depot.active else 'Hidden' }}</span></summary>
+              <div class="record-body">
+                <form id="depot-save-{{ depot.id }}" method="post" action="{{ url_for('admin_update_depot', depot_id=depot.id) }}" class="grid three">
+                  <div class="field"><label>Name</label><input name="name" value="{{ depot.name }}" required></div>
+                  <div class="field"><label>Region</label><select name="dispatcher_group_id">{% for group in groups_all %}<option value="{{ group.id }}" {% if depot.group_id == group.id %}selected{% endif %}>{{ group.name }}</option>{% endfor %}</select></div>
+                  <div class="field"><label>Position in lists</label><input name="sort_order" type="number" value="{{ depot.sort_order }}"></div>
+                  <label class="switch-row"><input type="checkbox" name="active" {% if depot.active %}checked{% endif %}> <span><strong>Drivers can pick it</strong></span></label>
+                </form>
+                <div class="record-actions"><button class="btn" form="depot-save-{{ depot.id }}" type="submit">Save</button><span class="spacer"></span><form method="post" action="{{ url_for('admin_delete_depot', depot_id=depot.id) }}" data-msg="Delete {{ depot.name }}? Requests already sent are kept. Untick Drivers can pick it to just hide it." onsubmit="return confirm(this.dataset.msg);"><button class="btn red" type="submit">Delete</button></form></div>
+              </div>
+            </details>
+          {% endfor %}
+          <form method="post" action="{{ url_for('admin_create_depot') }}" class="add-inline">
+            <input name="name" placeholder="New depot name" required aria-label="New depot name">
+            <select name="dispatcher_group_id" aria-label="Region">{% for group in groups_all %}<option value="{{ group.id }}">{{ group.name }}</option>{% endfor %}</select>
+            <input type="hidden" name="sort_order" value="100">
+            <button class="btn secondary" type="submit">Add depot</button>
+          </form>
+        </div>
 
-    <div class="grid two">
-      <details id="queues" class="panel admin-section">
-        <summary>Dashboard queues <span class="small">{{ groups_all|length }}</span></summary>
-        <details class="admin-create"><summary class="btn secondary compact" style="width:max-content;">Add queue</summary><form method="post" action="{{ url_for('admin_create_group') }}" class="inline" style="margin-top:10px;"><input name="name" placeholder="Queue name" required><input name="sort_order" type="number" value="100" style="width:110px;"><button class="btn" type="submit">Add</button></form></details>
-        {% for item in groups_all %}<details class="compact-record"><summary><span class="record-title"><strong>{{ item.name }}</strong><span>Sort {{ item.sort_order }}</span></span><span>Queue</span><span class="status-badge {{ 'active' if item.active else 'inactive' }}">{{ 'Active' if item.active else 'Inactive' }}</span></summary><div class="record-body"><form id="queue-save-{{ item.id }}" method="post" action="{{ url_for('admin_update_group', group_id=item.id) }}" class="grid three"><div class="field"><label>Name</label><input name="name" value="{{ item.name }}" required></div><div class="field"><label>Sort</label><input name="sort_order" type="number" value="{{ item.sort_order }}"></div><label class="chip"><input type="checkbox" name="active" style="width:auto;min-height:0;" {% if item.active %}checked{% endif %}> Active</label></form><div class="record-actions"><button class="btn secondary" form="queue-save-{{ item.id }}" type="submit">Save queue</button><form method="post" action="{{ url_for('admin_delete_group', group_id=item.id) }}" onsubmit="return confirm('Delete this queue? Depots using it will become unassigned.');"><button class="btn red" type="submit">Delete</button></form></div></div></details>{% endfor %}
-      </details>
+        <div>
+          <div class="panel" id="queues">
+            <h3>Regions</h3>
+            <p class="small">The groups dispatchers watch on the board.</p>
+            {% for item in groups_all %}
+              <details class="compact-record setup-row">
+                <summary><span class="record-title"><strong>{{ item.name }}</strong><span>{{ depots_all|selectattr('group_id', 'equalto', item.id)|list|length }} depots</span></span><span></span><span class="status-badge {{ 'active' if item.active else 'inactive' }}">{{ 'In use' if item.active else 'Hidden' }}</span></summary>
+                <div class="record-body">
+                  <form id="queue-save-{{ item.id }}" method="post" action="{{ url_for('admin_update_group', group_id=item.id) }}" class="grid three">
+                    <div class="field"><label>Name</label><input name="name" value="{{ item.name }}" required></div>
+                    <div class="field"><label>Position</label><input name="sort_order" type="number" value="{{ item.sort_order }}"></div>
+                    <label class="switch-row"><input type="checkbox" name="active" {% if item.active %}checked{% endif %}> <span><strong>In use</strong></span></label>
+                  </form>
+                  <div class="record-actions"><button class="btn" form="queue-save-{{ item.id }}" type="submit">Save</button><span class="spacer"></span><form method="post" action="{{ url_for('admin_delete_group', group_id=item.id) }}" data-msg="Delete region {{ item.name }}? Its depots will have no region until you move them." onsubmit="return confirm(this.dataset.msg);"><button class="btn red" type="submit">Delete</button></form></div>
+                </div>
+              </details>
+            {% endfor %}
+            <form method="post" action="{{ url_for('admin_create_group') }}" class="add-inline">
+              <input name="name" placeholder="New region name" required aria-label="New region name">
+              <input type="hidden" name="sort_order" value="100">
+              <button class="btn secondary" type="submit">Add region</button>
+            </form>
+          </div>
 
-      <details id="depots" class="panel admin-section">
-        <summary>Depots and routing <span class="small">{{ depots_all|length }}</span></summary>
-        <details class="admin-create"><summary class="btn secondary compact" style="width:max-content;">Add depot</summary><form method="post" action="{{ url_for('admin_create_depot') }}" class="grid three" style="margin-top:10px;"><div class="field"><label>Name</label><input name="name" required></div><div class="field"><label>Queue</label><select name="dispatcher_group_id">{% for group in groups_all %}<option value="{{ group.id }}">{{ group.name }}</option>{% endfor %}</select></div><div class="field"><label>Sort</label><input name="sort_order" type="number" value="100"></div><div><button class="btn" type="submit">Add depot</button></div></form></details>
-        {% for depot in depots_all %}<details class="compact-record"><summary><span class="record-title"><strong>{{ depot.name }}</strong><span>Sort {{ depot.sort_order }}</span></span><span class="routing-summary">{{ depot.group_name or 'Unassigned' }}{% if pending_by_depot.get(depot.id, 0) %} · <strong style="color:#92400e;">{{ pending_by_depot.get(depot.id, 0) }} pending</strong>{% endif %}</span><span class="status-badge {{ 'active' if depot.active else 'inactive' }}">{{ 'Active' if depot.active else 'Inactive' }}</span></summary><div class="record-body"><form id="depot-save-{{ depot.id }}" method="post" action="{{ url_for('admin_update_depot', depot_id=depot.id) }}" class="grid three"><div class="field"><label>Name</label><input name="name" value="{{ depot.name }}" required></div><div class="field"><label>Dashboard queue</label><select name="dispatcher_group_id">{% for group in groups_all %}<option value="{{ group.id }}" {% if depot.group_id == group.id %}selected{% endif %}>{{ group.name }}</option>{% endfor %}</select></div><div class="field"><label>Sort</label><input name="sort_order" type="number" value="{{ depot.sort_order }}"></div><label class="chip"><input type="checkbox" name="active" style="width:auto;min-height:0;" {% if depot.active %}checked{% endif %}> Active</label></form><div class="record-actions"><button class="btn secondary" form="depot-save-{{ depot.id }}" type="submit">Save depot</button><form method="post" action="{{ url_for('admin_delete_depot', depot_id=depot.id) }}" onsubmit="return confirm('Delete this depot? Existing request history is kept.');"><button class="btn red" type="submit">Delete</button></form></div></div></details>{% endfor %}
-      </details>
-    </div>
+          <div class="panel" id="desk-profiles">
+            <h3>Desks</h3>
+            <p class="small">A saved set of regions, so a dispatcher can pick “North desk” instead of ticking regions each time.</p>
+            {% for profile in desk_profiles %}
+              <details class="compact-record setup-row">
+                <summary><span class="record-title"><strong>{{ profile.name }}</strong><span>{{ profile.group_names|join(', ') or 'No regions' }}</span></span><span></span><span class="status-badge {{ 'active' if profile.active else 'inactive' }}">{{ 'In use' if profile.active else 'Hidden' }}</span></summary>
+                <div class="record-body">
+                  <form id="desk-save-{{ profile.id }}" method="post" action="{{ url_for('admin_update_desk_profile', profile_id=profile.id) }}">
+                    <div class="grid two-even"><div class="field"><label>Name</label><input name="name" value="{{ profile.name }}" required></div><div class="field"><label>Description</label><input name="description" value="{{ profile.description or '' }}"></div></div>
+                    <input type="hidden" name="sort_order" value="{{ profile.sort_order }}">
+                    <div class="field"><label>Regions</label><div class="choice-tiles">{% for group in groups_all %}<label class="chip"><input type="checkbox" name="group_id" value="{{ group.id }}" style="width:auto;min-height:0;" {% if group.id in profile.group_ids %}checked{% endif %}> {{ group.name }}</label>{% endfor %}</div></div>
+                    <label class="switch-row"><input type="checkbox" name="active" {% if profile.active %}checked{% endif %}> <span><strong>In use</strong></span></label>
+                  </form>
+                  <div class="record-actions"><button class="btn" form="desk-save-{{ profile.id }}" type="submit">Save</button><span class="spacer"></span><form method="post" action="{{ url_for('admin_delete_desk_profile', profile_id=profile.id) }}" onsubmit="return confirm('Delete this desk?');"><button class="btn red" type="submit">Delete</button></form></div>
+                </div>
+              </details>
+            {% endfor %}
+            <details class="add-desk"><summary class="btn secondary compact">Add desk</summary>
+              <form method="post" action="{{ url_for('admin_create_desk_profile') }}" style="margin-top:10px;">
+                <div class="grid two-even"><div class="field"><label>Name</label><input name="name" required></div><div class="field"><label>Description</label><input name="description"></div></div>
+                <input type="hidden" name="sort_order" value="100">
+                <div class="field"><label>Regions</label><div class="choice-tiles">{% for group in groups_all %}<label class="chip"><input type="checkbox" name="group_id" value="{{ group.id }}" style="width:auto;min-height:0;"> {{ group.name }}</label>{% endfor %}</div></div>
+                <button class="btn" type="submit">Add desk</button>
+              </form>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <script>
-      document.querySelectorAll('.admin-section').forEach((section) => {
-        const key = `admin-section:${section.id}`;
-        const saved = localStorage.getItem(key);
-        if (saved !== null) section.open = saved === '1';
-        section.addEventListener('toggle', () => localStorage.setItem(key, section.open ? '1' : '0'));
+    (function () {
+      const TAB_FOR = {buttons: "buttons", "driver-flows": "buttons", users: "users", setup: "setup", queues: "setup", depots: "setup", "desk-profiles": "setup"};
+      const tabs = document.getElementById("admin-tabs");
+      document.body.classList.add("js-tabs");
+      function show(name, scrollTo) {
+        if (!document.querySelector(`[data-pane="${name}"]`)) name = "buttons";
+        document.querySelectorAll(".admin-pane").forEach((p) => p.classList.toggle("on", p.dataset.pane === name));
+        tabs.querySelectorAll("a").forEach((a) => a.classList.toggle("on", a.dataset.tab === name));
+        localStorage.setItem("admin-tab", name);
+        const target = scrollTo && document.getElementById(scrollTo);
+        if (target && !["buttons", "users", "setup"].includes(scrollTo)) target.scrollIntoView({block: "start"});
+        else window.scrollTo(0, 0);
+      }
+      function fromHash() {
+        const hash = location.hash.slice(1);
+        if (hash.startsWith("admin-driver-depot-")) return show("users", hash);
+        show(TAB_FOR[hash] || localStorage.getItem("admin-tab") || "buttons", hash);
+      }
+      tabs.addEventListener("click", (e) => {
+        const a = e.target.closest("a[data-tab]"); if (!a) return;
+        e.preventDefault(); history.replaceState(null, "", "#" + a.dataset.tab); show(a.dataset.tab);
       });
+      window.addEventListener("hashchange", fromHash);
+      fromHash();
+
+      // Role-dependent fields: only show home depot for drivers, desk for dispatchers.
+      function syncRole(select) {
+        const scope = select.closest("form");
+        scope.querySelectorAll("[data-for-role]").forEach((el) => el.hidden = el.dataset.forRole !== select.value);
+        const label = scope.querySelector("[data-username-label]");
+        if (label) label.textContent = select.value === "driver" ? "Driver number" : "Username";
+      }
+      document.querySelectorAll("[data-role-select]").forEach((s) => { syncRole(s); s.addEventListener("change", () => syncRole(s)); });
+
+      // Add a person
+      const addForm = document.getElementById("add-person");
+      document.getElementById("add-person-btn").addEventListener("click", () => { addForm.hidden = false; addForm.querySelector('[name="display_name"]').focus(); });
+      document.getElementById("add-person-cancel").addEventListener("click", () => { addForm.hidden = true; });
+      document.getElementById("make-pass").addEventListener("click", () => {
+        const words = ["milk", "truck", "tanker", "farm", "depot", "route", "cow", "paddock"];
+        document.getElementById("new-pass").value = words[Math.floor(Math.random() * words.length)] + "-" + (1000 + Math.floor(Math.random() * 9000));
+      });
+
+      // Search and filter
+      const search = document.getElementById("people-search");
+      let filter = "all";
+      function applyPeople() {
+        const q = search.value.trim().toLowerCase();
+        let shown = 0;
+        document.querySelectorAll("#people-list .people-group").forEach((g) => {
+          let groupShown = 0;
+          g.querySelectorAll(".person").forEach((p) => {
+            const matchFilter = filter === "all" || (filter === "off" ? p.dataset.on === "0" : p.dataset.role === filter);
+            const ok = matchFilter && (!q || p.dataset.search.includes(q));
+            p.hidden = !ok; if (ok) groupShown++;
+          });
+          g.hidden = !groupShown; shown += groupShown;
+        });
+        document.getElementById("people-none").hidden = shown > 0;
+      }
+      search.addEventListener("input", applyPeople);
+      document.getElementById("people-filter").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-filter]"); if (!b) return;
+        filter = b.dataset.filter;
+        document.querySelectorAll("#people-filter button").forEach((x) => x.classList.toggle("on", x === b));
+        applyPeople();
+      });
+    })();
     </script>
     """
     return render_page(
         "Admin",
-        categorized_body,
+        admin_body,
         users=users,
         request_types=request_type_admin_rows(),
         groups_all=group_options(active_only=False),
         depots_all=depot_options(active_only=False),
         desk_profiles=desk_profile_options(active_only=False),
         pending_by_depot=pending_by_depot,
-        total_pending=total_pending,
-    )
-    body = """
-    <section class="hero">
-      <div>
-        <h1>Admin</h1>
-        <p>Manage users, request buttons, depots, and dispatch routing.</p>
-      </div>
-    </section>
-    <div class="grid two">
-      <section class="panel">
-        <h2>Users</h2>
-        <form method="post" action="{{ url_for('admin_create_user') }}" class="grid three">
-          <div class="field"><label>Username</label><input name="username" required></div>
-          <div class="field"><label>Display name</label><input name="display_name" required></div>
-          <div class="field">
-            <label>Role</label>
-            <select name="role">
-              <option value="driver">Driver</option>
-              <option value="dispatch">Dispatch</option>
-              <option value="admin">Admin</option>
-            </select>
-          </div>
-          <div class="field"><label>Temporary password</label><input name="password" required></div>
-          <div class="field" style="align-self: end;"><button class="btn" type="submit">Create user</button></div>
-        </form>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>User</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
-            <tbody>
-            {% for item in users %}
-              <tr>
-                <td>
-                  <form method="post" action="{{ url_for('admin_update_user', user_id=item.id) }}">
-                    <input name="username" value="{{ item.username }}" required style="margin-bottom: 6px;">
-                    <input name="display_name" value="{{ item.display_name }}" required>
-                </td>
-                <td>
-                    <select name="role">
-                      {% for role in ['driver', 'dispatch', 'depot', 'admin'] %}
-                        <option value="{{ role }}" {% if item.effective_role == role %}selected{% endif %}>{{ role|title }}</option>
-                      {% endfor %}
-                    </select>
-                </td>
-                <td>{{ 'Active' if item.active else 'Disabled' }}</td>
-                <td>
-                    <div class="split-actions">
-                      <button class="btn secondary" type="submit">Save</button>
-                  </form>
-                  <form method="post" action="{{ url_for('admin_reset_password', user_id=item.id) }}" class="inline">
-                    <input name="password" placeholder="New password" required style="width: 150px;">
-                    <button class="btn amber" type="submit">Reset</button>
-                  </form>
-                  <form method="post" action="{{ url_for('admin_toggle_user', user_id=item.id) }}">
-                    <button class="btn ghost" type="submit">{{ 'Disable' if item.active else 'Enable' }}</button>
-                  </form>
-                  <form method="post" action="{{ url_for('admin_delete_user', user_id=item.id) }}" onsubmit="return confirm('Delete this user? Existing request history will remain.');">
-                    <button class="btn red" type="submit">Delete</button>
-                  </form>
-                    </div>
-                </td>
-              </tr>
-            {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      </section>
-      <section class="grid">
-        <section class="panel">
-          <h2>Request buttons</h2>
-          <form method="post" action="{{ url_for('admin_create_request_type') }}" class="inline">
-            <input name="label" placeholder="Button label" required>
-            <input name="sort_order" type="number" value="100" style="width: 120px;">
-            <button class="btn" type="submit">Add</button>
-          </form>
-          <div class="list" style="margin-top: 12px;">
-            {% for item in request_types %}
-              <form method="post" action="{{ url_for('admin_update_request_type', type_id=item.id) }}" class="item inline">
-                <input name="label" value="{{ item.label }}" required>
-                <input name="sort_order" type="number" value="{{ item.sort_order }}" style="width: 100px;">
-                <label class="chip"><input type="checkbox" name="active" style="width: auto; min-height: 0;" {% if item.active %}checked{% endif %}> Active</label>
-                <button class="btn secondary" type="submit">Save</button>
-              </form>
-            {% endfor %}
-          </div>
-        </section>
-        <section class="panel">
-          <h2>Dispatcher groups</h2>
-          <form method="post" action="{{ url_for('admin_create_group') }}" class="inline">
-            <input name="name" placeholder="Group name" required>
-            <input name="sort_order" type="number" value="100" style="width: 120px;">
-            <button class="btn" type="submit">Add</button>
-          </form>
-          <div class="list" style="margin-top: 12px;">
-            {% for item in groups_all %}
-              <form method="post" action="{{ url_for('admin_update_group', group_id=item.id) }}" class="item inline">
-                <input name="name" value="{{ item.name }}" required>
-                <input name="sort_order" type="number" value="{{ item.sort_order }}" style="width: 100px;">
-                <label class="chip"><input type="checkbox" name="active" style="width: auto; min-height: 0;" {% if item.active %}checked{% endif %}> Active</label>
-                <button class="btn secondary" type="submit">Save</button>
-              </form>
-            {% endfor %}
-          </div>
-        </section>
-        <section class="panel">
-          <h2>Depots</h2>
-          <form method="post" action="{{ url_for('admin_create_depot') }}" class="grid three">
-            <div class="field"><label>Name</label><input name="name" required></div>
-            <div class="field">
-              <label>Dispatcher group</label>
-              <select name="dispatcher_group_id">
-                {% for group in groups_all %}
-                  <option value="{{ group.id }}">{{ group.name }}</option>
-                {% endfor %}
-              </select>
-            </div>
-            <div class="field"><label>Sort</label><input name="sort_order" type="number" value="100"></div>
-            <div><button class="btn" type="submit">Add depot</button></div>
-          </form>
-          <div class="list" style="margin-top: 12px;">
-            {% for depot in depots_all %}
-              <form method="post" action="{{ url_for('admin_update_depot', depot_id=depot.id) }}" class="item grid three">
-                <input name="name" value="{{ depot.name }}" required>
-                <select name="dispatcher_group_id">
-                  {% for group in groups_all %}
-                    <option value="{{ group.id }}" {% if depot.group_id == group.id %}selected{% endif %}>{{ group.name }}</option>
-                  {% endfor %}
-                </select>
-                <input name="sort_order" type="number" value="{{ depot.sort_order }}">
-                <label class="chip"><input type="checkbox" name="active" style="width: auto; min-height: 0;" {% if depot.active %}checked{% endif %}> Active</label>
-                <button class="btn secondary" type="submit">Save</button>
-              </form>
-            {% endfor %}
-          </div>
-        </section>
-      </section>
-    </div>
-    """
-    return render_page(
-        "Admin",
-        body,
-        users=users,
-        request_types=request_type_options(active_only=False),
-        groups_all=group_options(active_only=False),
-        depots_all=depot_options(active_only=False),
+        access_requests=pending_access_requests(),
     )
 
 
@@ -5971,7 +6183,7 @@ def get_request_type_admin(type_id):
 def admin_create_user():
     values = require_form_values("username", "display_name", "password", "role")
     if not values or values["role"] not in {"driver", "dispatch", "depot", "admin"}:
-        return redirect(url_for("admin_dashboard"))
+        return redirect(url_for("admin_dashboard") + "#users")
     storage_role = "driver" if values["role"] == "depot" else values["role"]
     access_role = "depot" if values["role"] == "depot" else None
     try:
@@ -5996,7 +6208,7 @@ def admin_create_user():
         flash("User created with a temporary password.")
     except IntegrityError:
         flash("That username is already in use.")
-    return redirect(url_for("admin_dashboard"))
+    return redirect(url_for("admin_dashboard") + "#users")
 
 
 @app.route("/admin/users/<int:user_id>/update", methods=["POST"])
@@ -6004,7 +6216,7 @@ def admin_create_user():
 def admin_update_user(user_id):
     values = require_form_values("username", "display_name", "role")
     if not values or values["role"] not in {"driver", "dispatch", "depot", "admin"}:
-        return redirect(url_for("admin_dashboard"))
+        return redirect(url_for("admin_dashboard") + "#users")
     storage_role = "driver" if values["role"] == "depot" else values["role"]
     access_role = "depot" if values["role"] == "depot" else None
     try:
@@ -6022,7 +6234,7 @@ def admin_update_user(user_id):
         flash("User updated.")
     except IntegrityError:
         flash("That username is already in use.")
-    return redirect(url_for("admin_dashboard"))
+    return redirect(url_for("admin_dashboard") + "#users")
 
 
 @app.route("/admin/users/<int:user_id>/reset-password", methods=["POST"])
@@ -6037,7 +6249,7 @@ def admin_reset_password(user_id):
             (generate_password_hash(password), user_id),
         )
         flash("Password reset.")
-    return redirect(url_for("admin_dashboard"))
+    return redirect(url_for("admin_dashboard") + "#users")
 
 
 @app.route("/admin/users/<int:user_id>/toggle", methods=["POST"])
@@ -6067,7 +6279,7 @@ def admin_toggle_user(user_id):
         else:
             execute("UPDATE users SET active = ? WHERE id = ?", (new_active, user_id))
             flash("User status updated.")
-    return redirect(url_for("admin_dashboard"))
+    return redirect(url_for("admin_dashboard") + "#users")
 
 
 @app.route("/admin/users/<int:user_id>/delete", methods=["POST"])
@@ -6078,15 +6290,18 @@ def admin_delete_user(user_id):
     else:
         execute("DELETE FROM users WHERE id = ?", (user_id,))
         flash("User deleted. Existing request history is kept.")
-    return redirect(url_for("admin_dashboard"))
+    return redirect(url_for("admin_dashboard") + "#users")
 
 
 @app.route("/admin/request-types/create", methods=["POST"])
 @roles_required("admin")
 def admin_create_request_type():
-    label = request.form.get("label", "").strip()
-    sort_order = int(request.form.get("sort_order") or 100)
-    button_color = sanitize_color(request.form.get("button_color"))
+    label = request.form.get("label", "").strip()[:60]
+    existing = request_type_options(active_only=False)
+    last = max([int(row["sort_order"] or 0) for row in existing] or [0])
+    sort_order = int(request.form.get("sort_order") or (last + 10))
+    palette = ["#2563eb", "#4f46e5", "#7c3aed", "#db2777", "#dc2626", "#b86b00", "#138a57", "#0f766e", "#0891b2", "#334155"]
+    button_color = sanitize_color(request.form.get("button_color") or palette[len(existing) % len(palette)])
     form_schema = schema_with_receipt(None, request.form.get("receipt_mode", "none"))
     if label:
         try:
@@ -6098,79 +6313,563 @@ def admin_create_request_type():
                 """,
                 (label, sort_order, button_color, form_schema),
             )
-            flash("Request button added.")
+            flash("Button added, and showing to drivers. Add any questions below, then Save.")
             return redirect(url_for("admin_edit_request_type", type_id=type_id))
         except IntegrityError:
-            flash("That request button already exists.")
-    return redirect(url_for("admin_dashboard") + "#driver-flows")
+            flash("There's already a button with that name.")
+    return redirect(url_for("admin_dashboard") + "#buttons")
 
 
 @app.route("/admin/request-types/<int:type_id>/edit")
 @roles_required("admin")
 def admin_edit_request_type(type_id):
     item = get_request_type_admin(type_id)
-    fields = item["form_schema"].get("fields", [])
+    schema = item["form_schema"]
+    tile = {
+        "id": item["id"],
+        "label": item["label"],
+        "button_color": item["button_color"],
+        "active": bool(item["active"]),
+        "receipt_mode": item["receipt_mode"],
+        "note_label": schema.get("note_label") or "",
+        "note_required": bool(schema.get("note_required")),
+        "fields": schema.get("fields", []),
+    }
     body = """
-    <section class="hero"><div><h1>Edit driver option</h1><p>{{ item.label }}</p></div><a class="btn ghost" href="{{ url_for('admin_dashboard') }}#driver-flows">Back to admin</a></section>
-    <div class="grid two admin-flow-layout">
+    <section class="hero tile-hero">
       <div>
-        <section class="panel" style="margin-bottom:16px;">
-          <h2>Button settings</h2>
-          <form method="post" action="{{ url_for('admin_update_request_type', type_id=item.id) }}" class="grid three">
-            <div class="flow-preview" style="background:{{ item.button_color }};">{{ item.label }}</div>
-            <div class="field"><label>Button label</label><input name="label" value="{{ item.label }}" required></div>
-            <div class="field"><label>Colour</label><input name="button_color" type="color" value="{{ item.button_color }}"></div>
-            <div class="field"><label>Position</label><input name="sort_order" type="number" value="{{ item.sort_order }}"></div>
-            <div class="field"><label>Driver receipt</label><select name="receipt_mode"><option value="none" {% if item.receipt_mode == 'none' %}selected{% endif %}>Sent only</option><option value="ack_only" {% if item.receipt_mode == 'ack_only' %}selected{% endif %}>Show acknowledgement</option><option value="ack_done" {% if item.receipt_mode == 'ack_done' %}selected{% endif %}>Show acknowledgement and done</option></select></div>
-            <label class="chip"><input type="checkbox" name="active" style="width:auto;min-height:0;" {% if item.active %}checked{% endif %}> Active</label>
-            <button class="btn secondary" type="submit">Save settings</button>
-          </form>
-          <div class="inline" style="margin-top:10px;">
-            <form method="post" action="{{ url_for('admin_duplicate_request_type', type_id=item.id) }}"><button class="btn ghost" type="submit">Duplicate option</button></form>
-            <form method="post" action="{{ url_for('admin_delete_request_type', type_id=item.id) }}" onsubmit="return confirm('Delete this option? Existing request history is kept.');"><button class="btn red" type="submit">Delete option</button></form>
+        <a class="back-link" href="{{ url_for('admin_dashboard') }}#buttons">← All request buttons</a>
+        <h1>Edit request button</h1>
+        <p>What the driver taps, the questions they're asked, and what they see after sending.</p>
+      </div>
+    </section>
+    <div class="tile-editor">
+      <div class="tile-main">
+        <section class="panel">
+          <h2>The button</h2>
+          <div class="tile-settings">
+            <div class="field">
+              <label for="t-label">Button text</label>
+              <input id="t-label" maxlength="60" autocomplete="off">
+            </div>
+            <div class="field">
+              <label>Colour</label>
+              <div class="swatches" id="t-swatches"></div>
+            </div>
+            <label class="switch-row"><input type="checkbox" id="t-active"> <span><strong>Show this button to drivers</strong><small>Untick to hide it without deleting anything.</small></span></label>
           </div>
         </section>
+
         <section class="panel">
-          <div class="item-head"><div><h2>Questions</h2><p>Drivers see these one at a time.</p></div></div>
-          <div class="list admin-question-list">
-          {% for field in fields %}
-            <article class="item question-editor">
-              <div class="item-head"><strong>{{ loop.index }}. {{ field.label }}</strong><div class="inline">
-                <form method="post" action="{{ url_for('admin_move_request_field', type_id=item.id, field_index=loop.index0, direction='up') }}"><button class="btn ghost compact" type="submit" {% if loop.first %}disabled{% endif %}>↑</button></form>
-                <form method="post" action="{{ url_for('admin_move_request_field', type_id=item.id, field_index=loop.index0, direction='down') }}"><button class="btn ghost compact" type="submit" {% if loop.last %}disabled{% endif %}>↓</button></form>
-              </div></div>
-              <form method="post" action="{{ url_for('admin_update_request_field', type_id=item.id, field_index=loop.index0) }}" class="grid two">
-                <div class="field"><label>Question</label><input name="label" value="{{ field.label }}" required></div>
-                <div class="field"><label>Answer type</label><select name="type">
-                  <option value="choice" {% if field.type == 'choice' %}selected{% endif %}>Choice buttons</option><option value="yes_no" {% if field.type == 'yes_no' %}selected{% endif %}>Yes / No</option><option value="text" {% if field.type == 'text' %}selected{% endif %}>Short text</option><option value="number" {% if field.type == 'number' %}selected{% endif %}>Number</option><option value="note" {% if field.type == 'note' %}selected{% endif %}>Longer note</option>
-                </select></div>
-                <label class="chip"><input type="checkbox" name="required" style="width:auto;min-height:0;" {% if field.required %}checked{% endif %}> Required</label>
-                <div class="field choices-field" style="grid-column:1/-1;"><label>Choices — one per line</label><textarea name="choices">{{ (field.choices or [])|join('\n') }}</textarea></div>
-                <div class="field"><label>Show this question</label><select name="condition_field"><option value="">Always</option>{% for controller in fields[:loop.index0] %}{% if controller.type in ['choice','yes_no'] %}<option value="{{ controller.name }}" {% if field.show_when and field.show_when.field == controller.name %}selected{% endif %}>When “{{ controller.label }}”...</option>{% endif %}{% endfor %}</select></div>
-                <div class="field"><label>...equals</label><input name="condition_equals" value="{{ field.show_when.equals if field.show_when else '' }}" placeholder="Exact answer"></div>
-                <button class="btn secondary" type="submit">Save question</button>
-              </form>
-              <form method="post" action="{{ url_for('admin_delete_request_field', type_id=item.id, field_index=loop.index0) }}" onsubmit="return confirm('Delete this question?');" style="margin-top:8px;"><button class="btn red compact" type="submit">Delete</button></form>
-            </article>
-          {% else %}<div class="item"><p>No questions. Selecting this option goes straight to review and send.</p></div>{% endfor %}
+          <div class="item-head" style="align-items:flex-start">
+            <div>
+              <h2 style="margin-bottom:4px">Questions</h2>
+              <p class="small" style="margin:0">Drivers answer these one at a time. Add a follow-up under an answer to only ask it when that answer is picked.</p>
+            </div>
           </div>
-          <hr style="border:0;border-top:1px solid var(--line);margin:18px 0;">
-          <h3>Add question</h3>
-          <form method="post" action="{{ url_for('admin_add_request_field', type_id=item.id) }}" class="grid two">
-            <div class="field"><label>Question</label><input name="label" placeholder="How much was left behind?" required></div>
-            <div class="field"><label>Answer type</label><select name="type"><option value="choice">Choice buttons</option><option value="yes_no">Yes / No</option><option value="text">Short text</option><option value="number">Number</option><option value="note">Longer note</option></select></div>
-            <label class="chip"><input type="checkbox" name="required" style="width:auto;min-height:0;" checked> Required</label>
-            <div class="field" style="grid-column:1/-1;"><label>Choices — one per line</label><textarea name="choices" placeholder="0–500 L&#10;500–1000 L&#10;1000 L+"></textarea></div>
-            <div class="field"><label>Show this question</label><select name="condition_field"><option value="">Always</option>{% for controller in fields %}{% if controller.type in ['choice','yes_no'] %}<option value="{{ controller.name }}">When “{{ controller.label }}”...</option>{% endif %}{% endfor %}</select></div>
-            <div class="field"><label>...equals</label><input name="condition_equals" placeholder="Exact answer"></div>
-            <button class="btn" type="submit">Add question</button>
-          </form>
+          <div id="q-tree" class="q-tree"></div>
+          <button class="btn ghost" type="button" id="q-add-root">+ Add a question</button>
+        </section>
+
+        <section class="panel">
+          <h2>After the questions</h2>
+          <div class="field">
+            <label>Once it's sent, the driver sees</label>
+            <div class="receipt-cards" id="t-receipt">
+              {% for value, title, hint in receipt_choices %}
+                <label class="receipt-card"><input type="radio" name="receipt" value="{{ value }}"><span><strong>{{ title }}</strong><small>{{ hint }}</small></span></label>
+              {% endfor %}
+            </div>
+          </div>
+          <div class="grid two-even">
+            <div class="field">
+              <label for="t-note-label">Note box heading</label>
+              <input id="t-note-label" maxlength="60" placeholder="Optional note">
+            </div>
+            <label class="switch-row" style="align-self:end"><input type="checkbox" id="t-note-required"> <span><strong>Driver must type a note</strong><small>Otherwise the note is optional.</small></span></label>
+          </div>
+        </section>
+
+        <section class="panel danger-zone">
+          <h2>Other actions</h2>
+          <div class="inline">
+            <form method="post" action="{{ url_for('admin_duplicate_request_type', type_id=tile.id) }}" data-guard><button class="btn ghost" type="submit">Make a copy</button></form>
+            <form method="post" action="{{ url_for('admin_delete_request_type', type_id=tile.id) }}" data-guard onsubmit="return confirm('Delete this button for good? Requests already sent keep their details. To just take it off drivers\\' screens, untick Show this button to drivers instead.');"><button class="btn red" type="submit">Delete for good</button></form>
+          </div>
+          <p class="small" style="margin:8px 0 0">Requests already sent keep all their details either way.</p>
         </section>
       </div>
-      <aside class="panel admin-preview"><h2>Driver preview</h2><div class="flow-preview" style="background:{{ item.button_color }};">{{ item.label }}</div><div class="preview-phone"><div class="small">Questions in order</div>{% for field in fields %}<div class="preview-question"><strong>{{ loop.index }}. {{ field.label }}</strong><div class="small">{{ field.type|replace('_',' ')|title }}{% if field.show_when %} · conditional{% endif %}</div></div>{% else %}<p>Sends directly.</p>{% endfor %}</div></aside>
+
+      <aside class="tile-side">
+        <div class="phone-preview">
+          <div class="phone-top">Driver's phone preview <button type="button" class="link-btn" id="p-restart">Start again</button></div>
+          <div class="phone-screen" id="p-screen"></div>
+        </div>
+        <p class="small center">Tap through it like a driver would. Nothing is sent.</p>
+      </aside>
     </div>
+
+    <div class="save-bar" id="save-bar">
+      <div class="shell save-inner">
+        <span id="save-state" class="save-state">All changes saved</span>
+        <div class="inline">
+          <button class="btn ghost" type="button" id="save-discard" hidden>Undo changes</button>
+          <button class="btn" type="button" id="save-go" disabled>Save</button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+    (function () {
+      const SAVE_URL = {{ url_for('admin_save_request_type', type_id=tile.id)|tojson }};
+      const SWATCHES = ["#2563eb", "#4f46e5", "#7c3aed", "#db2777", "#dc2626", "#b86b00", "#138a57", "#0f766e", "#0891b2", "#334155"];
+      const TYPES = [["choice", "Pick from options"], ["yes_no", "Yes / No"], ["text", "Short text"], ["number", "Number"], ["note", "Longer note"]];
+      const TYPE_NAMES = Object.fromEntries(TYPES);
+      const original = {{ tile|tojson }};
+      let tile, open = new Set(), counter = 0, dirty = false;
+
+      const $ = (id) => document.getElementById(id);
+      const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+      function load(source) {
+        const fields = (source.fields || []).map((f) => ({
+          key: f.name, label: f.label || "", type: TYPE_NAMES[f.type] ? f.type : "choice",
+          required: !!f.required, choices: (f.choices || []).slice(),
+          supply: f.name === "supply_number",
+          parent: f.show_when ? {key: f.show_when.field, equals: f.show_when.equals} : null,
+        }));
+        // A follow-up whose answer no longer exists would never be asked: show it as a normal question, flagged.
+        fields.forEach((f, i) => {
+          if (!f.parent) return;
+          const p = fields.slice(0, i).find((x) => x.key === f.parent.key);
+          if (!p || !options(p).includes(f.parent.equals)) { f.parent = null; f.broken = true; }
+        });
+        tile = {label: source.label, button_color: source.button_color, active: source.active,
+                receipt_mode: source.receipt_mode, note_label: source.note_label || "",
+                note_required: !!source.note_required, fields};
+      }
+      function options(f) { return f.type === "yes_no" ? ["Yes", "No"] : (f.type === "choice" ? f.choices : []); }
+      function kids(f, answer) { return tile.fields.filter((x) => x.parent && x.parent.key === f.key && x.parent.equals === answer); }
+      function siblings(f) { return tile.fields.filter((x) => f.parent ? (x.parent && x.parent.key === f.parent.key && x.parent.equals === f.parent.equals) : !x.parent); }
+      function descendants(f) {
+        let out = [];
+        options(f).forEach((a) => kids(f, a).forEach((k) => { out.push(k); out = out.concat(descendants(k)); }));
+        return out;
+      }
+      function ordered() {
+        const out = [];
+        const walk = (f) => { out.push(f); options(f).forEach((a) => kids(f, a).forEach(walk)); };
+        tile.fields.filter((f) => !f.parent).forEach(walk);
+        return out;
+      }
+      function removeFields(list) { const gone = new Set(list); tile.fields = tile.fields.filter((f) => !gone.has(f)); }
+      function changed() { dirty = true; paintSave(); preview(); }
+
+      // ---------- question tree ----------
+      function renderTree() {
+        const roots = tile.fields.filter((f) => !f.parent);
+        $("q-tree").innerHTML = roots.length ? roots.map((f, i) => card(f, String(i + 1))).join("")
+          : '<div class="q-empty">No questions. Tapping the button goes straight to the "Send to Dispatch" step.</div>';
+      }
+      function card(f, num) {
+        const sib = siblings(f), idx = sib.indexOf(f);
+        const isOpen = open.has(f.key);
+        const sub = [TYPE_NAMES[f.type], f.required ? "Must answer" : "Optional"];
+        if (f.supply) sub.push("Supply number");
+        let html = `<div class="q-card${isOpen ? " open" : ""}" data-key="${esc(f.key)}">
+          <div class="q-head">
+            <span class="q-num">${num}</span>
+            <button type="button" class="q-title" data-act="toggle"><span class="q-label${f.label ? "" : " untitled"}">${f.label ? esc(f.label) : "Untitled question"}</span><small>${sub.join(" · ")}</small></button>
+            <div class="q-tools">
+              <button type="button" class="icon-btn" data-act="up" title="Move up" ${idx === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" class="icon-btn" data-act="down" title="Move down" ${idx === sib.length - 1 ? "disabled" : ""}>↓</button>
+              <button type="button" class="icon-btn" data-act="toggle" title="${isOpen ? "Close" : "Edit"}">${isOpen ? "Done" : "Edit"}</button>
+              <button type="button" class="icon-btn danger" data-act="delete" title="Delete question">✕</button>
+            </div>
+          </div>`;
+        if (f.broken) html += `<div class="q-warn">This used to be a follow-up to an answer that no longer exists, so drivers were never asked it. It's now asked every time. Delete it if you don't need it.</div>`;
+        if (isOpen) html += editor(f);
+        const opts = options(f);
+        if (opts.length) {
+          let n = 0;
+          const branches = opts.map((a) => {
+            const list = kids(f, a);
+            if (!list.length) return "";
+            return `<div class="branch"><div class="branch-label">If <strong>${esc(a || "(blank option)")}</strong></div>${list.map((k) => card(k, num + "." + (++n))).join("")}</div>`;
+          }).join("");
+          html += branches;
+          const named = opts.map((a, ai) => [a, ai]).filter(([a]) => a.trim());
+          if (named.length) html += `<div class="follow-add"><span>Follow-up question if:</span>${named.map(([a, ai]) => `<button type="button" class="chip-btn" data-act="follow" data-answer="${ai}">+ ${esc(a)}</button>`).join("")}</div>`;
+        }
+        return html + "</div>";
+      }
+      function editor(f) {
+        const otherSupply = tile.fields.some((x) => x !== f && x.supply);
+        let html = `<div class="q-body">
+          <div class="field"><label>Question</label><input data-in="label" maxlength="120" value="${esc(f.label)}" placeholder="e.g. How much milk was left?"></div>
+          <div class="field"><label>Answer type</label><div class="seg">${TYPES.map(([v, n]) => `<button type="button" data-act="type" data-type="${v}" class="${f.type === v ? "on" : ""}">${n}</button>`).join("")}</div></div>`;
+        if (f.type === "choice") {
+          html += `<div class="field"><label>Options the driver can tap</label><div class="opt-list">${f.choices.map((c, ci) => `
+            <div class="opt-row"><input data-opt="${ci}" value="${esc(c)}" maxlength="60" placeholder="Option ${ci + 1}">
+              <button type="button" class="icon-btn" data-act="opt-up" data-i="${ci}" ${ci === 0 ? "disabled" : ""} title="Move up">↑</button>
+              <button type="button" class="icon-btn" data-act="opt-down" data-i="${ci}" ${ci === f.choices.length - 1 ? "disabled" : ""} title="Move down">↓</button>
+              <button type="button" class="icon-btn danger" data-act="opt-del" data-i="${ci}" title="Remove option">✕</button></div>`).join("")}
+            </div><button type="button" class="link-btn" data-act="opt-add">+ Add option</button></div>`;
+        }
+        html += `<label class="switch-row"><input type="checkbox" data-in="required" ${f.required ? "checked" : ""}> <span><strong>Driver must answer</strong><small>Otherwise they can skip it.</small></span></label>`;
+        if ((f.type === "text" || f.type === "number") && (!otherSupply || f.supply)) {
+          html += `<label class="switch-row"><input type="checkbox" data-in="supply" ${f.supply ? "checked" : ""}> <span><strong>This is the supply number</strong><small>Shows in the Supply No column on the board, numbers only.</small></span></label>`;
+        }
+        return html + "</div>";
+      }
+      function find(el) { const c = el.closest(".q-card"); return c && tile.fields.find((f) => f.key === c.dataset.key); }
+
+      $("q-tree").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-act]");
+        if (!btn) return;
+        const f = find(btn); if (!f) return;
+        const act = btn.dataset.act;
+        if (act === "toggle") { open.has(f.key) ? open.delete(f.key) : open.add(f.key); return renderTree(); }
+        if (act === "up" || act === "down") {
+          const sib = siblings(f), i = sib.indexOf(f), other = sib[act === "up" ? i - 1 : i + 1];
+          if (!other) return;
+          const a = tile.fields.indexOf(f), b = tile.fields.indexOf(other);
+          [tile.fields[a], tile.fields[b]] = [tile.fields[b], tile.fields[a]];
+        } else if (act === "delete") {
+          const sub = descendants(f);
+          const what = f.label ? `"${f.label}"` : "this question";
+          if (!confirm(sub.length ? `Delete ${what} and its ${sub.length} follow-up question${sub.length === 1 ? "" : "s"}?` : `Delete ${what}?`)) return;
+          removeFields([f, ...sub]);
+        } else if (act === "follow") {
+          const answer = options(f)[Number(btn.dataset.answer)];
+          addQuestion({key: f.key, equals: answer});
+          return;
+        } else if (act === "type") {
+          const to = btn.dataset.type;
+          if (to === f.type) return;
+          const nextOptions = to === "yes_no" ? ["Yes", "No"] : (to === "choice" ? (f.type === "yes_no" ? ["Yes", "No"] : f.choices) : []);
+          const lost = options(f).filter((a) => !nextOptions.includes(a)).flatMap((a) => kids(f, a).flatMap((k) => [k, ...descendants(k)]));
+          if (lost.length && !confirm(`Changing the answer type removes ${lost.length} follow-up question${lost.length === 1 ? "" : "s"}. Carry on?`)) return;
+          removeFields(lost);
+          if (to === "choice") f.choices = nextOptions.length ? nextOptions.slice() : ["", ""];
+          f.type = to;
+          if (to !== "text" && to !== "number") f.supply = false;
+        } else if (act === "opt-add") {
+          f.choices.push("");
+          renderTree(); changed();
+          const inputs = $("q-tree").querySelectorAll(`.q-card[data-key="${CSS.escape(f.key)}"] > .q-body [data-opt]`);
+          inputs[inputs.length - 1]?.focus();
+          return;
+        } else if (act === "opt-del") {
+          const i = Number(btn.dataset.i), answer = f.choices[i];
+          const lost = kids(f, answer).flatMap((k) => [k, ...descendants(k)]);
+          if (lost.length && !confirm(`Remove "${answer}" and its ${lost.length} follow-up question${lost.length === 1 ? "" : "s"}?`)) return;
+          removeFields(lost);
+          f.choices.splice(i, 1);
+        } else if (act === "opt-up" || act === "opt-down") {
+          const i = Number(btn.dataset.i), j = act === "opt-up" ? i - 1 : i + 1;
+          [f.choices[i], f.choices[j]] = [f.choices[j], f.choices[i]];
+        }
+        renderTree(); changed();
+      });
+      $("q-tree").addEventListener("input", (e) => {
+        const f = find(e.target); if (!f) return;
+        if (e.target.dataset.in === "label") {
+          f.label = e.target.value;
+          const t = e.target.closest(".q-card").querySelector(".q-label");
+          t.textContent = f.label || "Untitled question";
+          t.classList.toggle("untitled", !f.label);
+          if (!tile.fields.some((x) => x.supply) && /^\\s*supply\\s*(no|number|#)?\\.?\\s*$/i.test(f.label) && (f.type === "text" || f.type === "number")) { f.supply = true; renderTree(); focusLabel(f); }
+        } else if (e.target.dataset.opt !== undefined) {
+          const i = Number(e.target.dataset.opt), old = f.choices[i];
+          f.choices[i] = e.target.value;
+          tile.fields.forEach((k) => { if (k.parent && k.parent.key === f.key && k.parent.equals === old) k.parent.equals = e.target.value; });
+        }
+        changed();
+      });
+      $("q-tree").addEventListener("change", (e) => {
+        const f = find(e.target); if (!f) return;
+        if (e.target.dataset.in === "required") f.required = e.target.checked;
+        if (e.target.dataset.in === "supply") { tile.fields.forEach((x) => x.supply = false); f.supply = e.target.checked; }
+        if (e.target.dataset.opt !== undefined || e.target.dataset.in) { renderTree(); changed(); }
+      });
+      function focusLabel(f) { $("q-tree").querySelector(`.q-card[data-key="${CSS.escape(f.key)}"] [data-in="label"]`)?.focus(); }
+      function addQuestion(parent) {
+        const f = {key: "new_" + (++counter), label: "", type: "choice", required: true, choices: ["", ""], supply: false, parent};
+        tile.fields.push(f);
+        open.add(f.key);
+        renderTree(); changed(); focusLabel(f);
+      }
+      $("q-add-root").addEventListener("click", () => addQuestion(null));
+
+      // ---------- button settings ----------
+      function renderSettings() {
+        $("t-label").value = tile.label;
+        $("t-active").checked = tile.active;
+        $("t-note-label").value = tile.note_label;
+        $("t-note-required").checked = tile.note_required;
+        document.querySelectorAll('#t-receipt input').forEach((r) => r.checked = r.value === tile.receipt_mode);
+        const custom = !SWATCHES.includes(tile.button_color.toLowerCase());
+        $("t-swatches").innerHTML = SWATCHES.map((c) => `<button type="button" class="swatch${tile.button_color.toLowerCase() === c ? " on" : ""}" data-color="${c}" style="background:${c}" title="${c}"></button>`).join("")
+          + `<label class="swatch custom${custom ? " on" : ""}" title="Pick any colour" style="${custom ? "background:" + tile.button_color : ""}"><input type="color" id="t-color" value="${tile.button_color}">+</label>`;
+      }
+      $("t-label").addEventListener("input", (e) => { tile.label = e.target.value; changed(); });
+      $("t-active").addEventListener("change", (e) => { tile.active = e.target.checked; changed(); });
+      $("t-note-label").addEventListener("input", (e) => { tile.note_label = e.target.value; changed(); });
+      $("t-note-required").addEventListener("change", (e) => { tile.note_required = e.target.checked; changed(); });
+      $("t-receipt").addEventListener("change", (e) => { tile.receipt_mode = e.target.value; changed(); });
+      $("t-swatches").addEventListener("click", (e) => { const b = e.target.closest("[data-color]"); if (!b) return; tile.button_color = b.dataset.color; renderSettings(); changed(); });
+      $("t-swatches").addEventListener("input", (e) => { if (e.target.id !== "t-color") return; tile.button_color = e.target.value; e.target.parentElement.style.background = e.target.value; document.querySelectorAll(".swatch").forEach((s) => s.classList.toggle("on", s.classList.contains("custom"))); changed(); });
+
+      // ---------- live preview ----------
+      let pv = {step: -1, answers: {}};
+      function visibleQuestions() {
+        return ordered().filter((f) => {
+          let p = f.parent, child = f;
+          while (p) {
+            if (pv.answers[p.key] !== p.equals) return false;
+            const parent = tile.fields.find((x) => x.key === p.key);
+            p = parent && parent.parent;
+          }
+          return true;
+        });
+      }
+      function preview() {
+        const screen = $("p-screen");
+        const qs = visibleQuestions();
+        const color = tile.button_color;
+        if (pv.step < 0) {
+          screen.innerHTML = `<div class="p-h">What do you need?</div><button type="button" class="p-tile" style="background:${esc(color)}" data-p="start">${esc(tile.label || "Button text")}</button>${tile.active ? "" : '<div class="p-hidden">Hidden from drivers at the moment</div>'}`;
+          return;
+        }
+        if (pv.step > qs.length) pv.step = qs.length;
+        const back = `<div class="p-bar"><button type="button" class="p-back" data-p="back">${pv.step === 0 ? "All options" : "Back"}</button><span>${pv.step < qs.length ? `Question ${pv.step + 1} of ${qs.length}` : "Review"}</span></div><div class="p-title">${esc(tile.label)}</div>`;
+        if (pv.step < qs.length) {
+          const f = qs[pv.step];
+          let body = `<div class="p-q">${esc(f.label || "Untitled question")}${f.required ? "" : ' <span class="p-opt">Optional</span>'}</div>`;
+          if (options(f).length) {
+            body += options(f).map((a) => `<button type="button" class="p-ans${pv.answers[f.key] === a ? " on" : ""}" data-p="answer" data-v="${esc(a)}">${esc(a || "(blank option)")}</button>`).join("");
+            if (!f.required) body += `<button type="button" class="p-skip" data-p="answer" data-v="">Skip</button>`;
+          } else {
+            body += f.type === "note" ? `<textarea class="p-in" rows="3" placeholder="Type a short note"></textarea>` : `<input class="p-in" ${f.type === "number" || f.supply ? 'inputmode="numeric" placeholder="123"' : 'placeholder="Type here"'}>`;
+            body += `<button type="button" class="p-next" data-p="next">Continue</button>`;
+          }
+          screen.innerHTML = back + body;
+        } else {
+          const rows = qs.filter((f) => pv.answers[f.key]).map((f) => `<div class="p-row"><span>${esc(f.label)}</span><strong>${esc(pv.answers[f.key])}</strong></div>`).join("");
+          screen.innerHTML = back + `<div class="p-review">${rows || '<p>No extra details required.</p>'}<div class="p-note-label">${esc(tile.note_label || (tile.note_required ? "Note" : "Optional note"))}${tile.note_required ? " *" : ""}</div><div class="p-note"></div></div><button type="button" class="p-send" data-p="sent">Send to Dispatch</button>`;
+        }
+      }
+      $("p-screen").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-p]"); if (!b) return;
+        const qs = visibleQuestions();
+        const act = b.dataset.p;
+        if (act === "start") { pv = {step: 0, answers: {}}; }
+        else if (act === "back") { pv.step -= 1; }
+        else if (act === "answer") { pv.answers[qs[pv.step].key] = b.dataset.v; pv.step += 1; }
+        else if (act === "next") { pv.answers[qs[pv.step].key] = $("p-screen").querySelector(".p-in").value.trim(); pv.step += 1; }
+        else if (act === "sent") {
+          const steps = {none: "Sent", ack_only: "Sent → Acknowledged", ack_done: "Sent → Acknowledged → Done"}[tile.receipt_mode];
+          $("p-screen").innerHTML = `<div class="p-done">✓ Sent to Dispatch</div><p class="p-small">Driver will see: <strong>${steps}</strong></p><button type="button" class="p-back" data-p="restart">Start again</button>`;
+          return;
+        } else if (act === "restart") { pv = {step: -1, answers: {}}; }
+        preview();
+      });
+      $("p-restart").addEventListener("click", () => { pv = {step: -1, answers: {}}; preview(); });
+
+      // ---------- saving ----------
+      function paintSave(message, kind) {
+        $("save-go").disabled = !dirty;
+        $("save-discard").hidden = !dirty;
+        $("save-bar").classList.toggle("dirty", dirty);
+        const state = $("save-state");
+        state.className = "save-state" + (kind ? " " + kind : "");
+        state.innerHTML = message || (dirty ? "You have unsaved changes" : "All changes saved");
+      }
+      async function save() {
+        if (!dirty) return;
+        $("save-go").disabled = true; $("save-go").textContent = "Saving…";
+        const payload = {
+          label: tile.label, button_color: tile.button_color, active: tile.active, receipt_mode: tile.receipt_mode,
+          note_label: tile.note_label, note_required: tile.note_required,
+          fields: ordered().map((f) => ({key: f.key, label: f.label, type: f.type, required: f.required, choices: f.type === "choice" ? f.choices : [], supply: !!f.supply, parent: f.parent})),
+        };
+        try {
+          const response = await fetch(SAVE_URL, {method: "POST", headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"}, body: JSON.stringify(payload)});
+          const result = await response.json();
+          $("save-go").textContent = "Save";
+          if (!result.ok) { $("save-go").disabled = false; return paintSave("Not saved: " + result.errors.map(esc).join(" "), "bad"); }
+          const openLabels = new Set(tile.fields.filter((f) => open.has(f.key)).map((f) => f.label));
+          load(result.tile);
+          open = new Set(tile.fields.filter((f) => openLabels.has(f.label)).map((f) => f.key));
+          Object.assign(original, result.tile);
+          dirty = false; renderAll(); paintSave("Saved ✓", "good");
+        } catch (err) {
+          $("save-go").textContent = "Save"; $("save-go").disabled = false;
+          paintSave("Couldn't save. Check your connection and try again.", "bad");
+        }
+      }
+      $("save-go").addEventListener("click", save);
+      $("save-discard").addEventListener("click", () => {
+        if (!confirm("Undo all changes since the last save?")) return;
+        load(original); open.clear(); dirty = false; renderAll(); paintSave();
+      });
+      document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); } });
+      window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+      document.querySelectorAll("[data-guard]").forEach((form) => form.addEventListener("submit", (e) => {
+        if (dirty && !confirm("You have unsaved changes. Leave without saving them?")) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+        dirty = false;
+      }, true));
+
+      function renderAll() { renderSettings(); renderTree(); preview(); }
+      load(original); renderAll(); paintSave();
+    })();
+    </script>
     """
-    return render_page("Edit Flow", body, item=item, fields=fields)
+    return render_page("Edit request button", body, tile=tile, receipt_choices=RECEIPT_CHOICES)
+
+
+RECEIPT_CHOICES = [
+    ("none", "Sent", "Nothing more. Good for FYI notes Dispatch doesn't need to answer."),
+    ("ack_only", "Sent → Acknowledged", "Dispatch taps Acknowledge and the driver sees it's been seen."),
+    ("ack_done", "Sent → Acknowledged → Done", "For jobs Dispatch carries out, like CIP changes."),
+]
+TILE_FIELD_TYPES = {"choice", "yes_no", "text", "number", "note"}
+FIELD_NAME_PATTERN = re.compile(r"^[a-z0-9_]{1,60}$")
+
+
+def clean_tile_payload(payload, existing_schema):
+    """Check a request button sent by the editor and turn it into what's stored.
+
+    The editor sends the questions in the order drivers meet them, each with a
+    temporary key. Follow-ups point at their parent's key and the answer that
+    triggers them. Returns (label, colour, active, schema, errors).
+    """
+    errors = []
+    label = str(payload.get("label") or "").strip()[:60]
+    if not label:
+        errors.append("Give the button some text.")
+    color = sanitize_color(payload.get("button_color"))
+    active = 1 if payload.get("active") else 0
+    receipt = payload.get("receipt_mode") if payload.get("receipt_mode") in {"none", "ack_only", "ack_done"} else "none"
+    existing_names = {f.get("name") for f in existing_schema.get("fields", [])}
+    raw_fields = payload.get("fields") or []
+    if not isinstance(raw_fields, list) or len(raw_fields) > 40:
+        return label, color, active, None, ["Too many questions (40 at most)."]
+    fields, key_to_field, used = [], {}, set()
+    supply_taken = False
+    for number, raw in enumerate(raw_fields, start=1):
+        if not isinstance(raw, dict):
+            continue
+        text = str(raw.get("label") or "").strip()[:120]
+        kind = raw.get("type") if raw.get("type") in TILE_FIELD_TYPES else "choice"
+        if not text:
+            errors.append(f"Question {number} has no text.")
+            text = f"Question {number}"
+        field = {"label": text, "type": kind, "required": bool(raw.get("required"))}
+        if kind == "choice":
+            seen, choices = set(), []
+            for choice in raw.get("choices") or []:
+                choice = str(choice).strip()[:60]
+                if choice and choice.lower() not in seen:
+                    seen.add(choice.lower())
+                    choices.append(choice)
+                elif choice:
+                    errors.append(f'"{text}" has "{choice}" twice.')
+            if not choices:
+                errors.append(f'"{text}" needs at least one option.')
+            if len(choices) > 30:
+                errors.append(f'"{text}" has too many options (30 at most).')
+            field["choices"] = choices
+        key = str(raw.get("key") or "")
+        if raw.get("supply") and kind in {"text", "number"} and not supply_taken:
+            name = "supply_number"
+            supply_taken = True
+        elif key in existing_names and FIELD_NAME_PATTERN.match(key) and key not in used and key != "supply_number":
+            name = key
+        else:
+            base = slugify_key(text)[:50] or "question"
+            if base == "supply_number":
+                base = "supply_number_text"
+            name, suffix = base, 2
+            while name in used or (name in existing_names and name != key):
+                name = f"{base}_{suffix}"
+                suffix += 1
+        used.add(name)
+        field["id"] = field["name"] = name
+        parent = raw.get("parent")
+        if parent:
+            controller = key_to_field.get(str(parent.get("key") or ""))
+            answer = str(parent.get("equals") or "").strip()
+            answers = ["Yes", "No"] if controller and controller["type"] == "yes_no" else (controller or {}).get("choices", [])
+            if controller and answer in answers:
+                field["show_when"] = {"field": controller["name"], "equals": answer}
+            else:
+                errors.append(f'Follow-up "{text}" is linked to an answer that no longer exists.')
+        key_to_field[key] = field
+        fields.append(field)
+    schema = {k: v for k, v in existing_schema.items() if k not in {"fields", "receipt_mode", "note_label", "note_required"}}
+    schema.update({"version": 2, "receipt_mode": receipt, "fields": fields})
+    note_label = str(payload.get("note_label") or "").strip()[:60]
+    if note_label:
+        schema["note_label"] = note_label
+    if payload.get("note_required"):
+        schema["note_required"] = True
+    return label, color, active, schema, errors
+
+
+@app.route("/admin/request-types/<int:type_id>/save", methods=["POST"])
+@roles_required("admin")
+def admin_save_request_type(type_id):
+    item = get_request_type_admin(type_id)
+    payload = request.get_json(silent=True) or {}
+    label, color, active, schema, errors = clean_tile_payload(payload, item["form_schema"])
+    if errors:
+        return jsonify(ok=False, errors=errors[:6])
+    try:
+        execute(
+            "UPDATE request_types SET label = ?, button_color = ?, active = ?, form_schema = ? WHERE id = ?",
+            (label, color, active, json.dumps(schema), type_id),
+        )
+    except IntegrityError:
+        return jsonify(ok=False, errors=[f'Another button is already called "{label}".'])
+    saved = get_request_type_admin(type_id)
+    return jsonify(ok=True, tile={
+        "id": saved["id"],
+        "label": saved["label"],
+        "button_color": saved["button_color"],
+        "active": bool(saved["active"]),
+        "receipt_mode": saved["receipt_mode"],
+        "note_label": saved["form_schema"].get("note_label") or "",
+        "note_required": bool(saved["form_schema"].get("note_required")),
+        "fields": saved["form_schema"].get("fields", []),
+    })
+
+
+@app.route("/admin/request-types/<int:type_id>/move/<direction>", methods=["POST"])
+@roles_required("admin")
+def admin_move_request_type(type_id, direction):
+    """Move a button up or down the driver's list, then renumber them all 10, 20, 30..."""
+    ids = [row["id"] for row in request_type_options(active_only=False)]
+    if type_id in ids and direction in {"up", "down"}:
+        i = ids.index(type_id)
+        j = i - 1 if direction == "up" else i + 1
+        if 0 <= j < len(ids):
+            ids[i], ids[j] = ids[j], ids[i]
+        for position, row_id in enumerate(ids, start=1):
+            execute("UPDATE request_types SET sort_order = ? WHERE id = ?", (position * 10, row_id))
+    return redirect(url_for("admin_dashboard") + "#buttons")
+
+
+@app.route("/admin/request-types/<int:type_id>/visibility", methods=["POST"])
+@roles_required("admin")
+def admin_toggle_request_type(type_id):
+    row = query_one("SELECT label, active FROM request_types WHERE id = ?", (type_id,))
+    if not row:
+        abort(404)
+    execute("UPDATE request_types SET active = ? WHERE id = ?", (0 if row["active"] else 1, type_id))
+    flash(f'"{row["label"]}" is now {"hidden from" if row["active"] else "showing to"} drivers.')
+    return redirect(url_for("admin_dashboard") + "#buttons")
 
 
 @app.route("/admin/request-types/<int:type_id>/update", methods=["POST"])
@@ -6207,7 +6906,7 @@ def admin_duplicate_request_type(type_id):
     with get_db() as db:
         cursor = db.execute("INSERT INTO request_types (label, sort_order, active, button_color, form_schema) VALUES (?, ?, 0, ?, ?)", (label, sort_order, item["button_color"], json.dumps(item["form_schema"])))
         new_id = cursor.lastrowid
-    flash("Option duplicated. Review it, then make it active.")
+    flash("Copy made. It's hidden from drivers until you tick Show this button to drivers and Save.")
     return redirect(url_for("admin_edit_request_type", type_id=new_id))
 
 
@@ -6215,8 +6914,8 @@ def admin_duplicate_request_type(type_id):
 @roles_required("admin")
 def admin_delete_request_type(type_id):
     execute("DELETE FROM request_types WHERE id = ?", (type_id,))
-    flash("Flow button deleted. Existing request history is kept.")
-    return redirect(url_for("admin_dashboard") + "#driver-flows")
+    flash("Button deleted. Requests already sent keep their details.")
+    return redirect(url_for("admin_dashboard") + "#buttons")
 
 
 def choices_from_form():
@@ -6319,10 +7018,10 @@ def admin_create_group():
                 "INSERT INTO dispatcher_groups (name, sort_order, active) VALUES (?, ?, 1)",
                 (name, sort_order),
             )
-            flash("Dispatcher group added.")
+            flash("Region added.")
         except IntegrityError:
-            flash("That dispatcher group already exists.")
-    return redirect(url_for("admin_dashboard"))
+            flash("There's already a region with that name.")
+    return redirect(url_for("admin_dashboard") + "#setup")
 
 
 @app.route("/admin/groups/<int:group_id>/update", methods=["POST"])
@@ -6337,8 +7036,8 @@ def admin_update_group(group_id):
             group_id,
         ),
     )
-    flash("Dispatcher group updated.")
-    return redirect(url_for("admin_dashboard"))
+    flash("Region updated.")
+    return redirect(url_for("admin_dashboard") + "#setup")
 
 
 @app.route("/admin/groups/<int:group_id>/delete", methods=["POST"])
@@ -6348,7 +7047,7 @@ def admin_delete_group(group_id):
     if not group:
         abort(404)
     execute("DELETE FROM dispatcher_groups WHERE id = ?", (group_id,))
-    flash(f"Queue {group['name']} deleted. Existing request history is kept.")
+    flash(f"Region {group['name']} deleted. Requests already sent are kept.")
     return redirect(url_for("admin_dashboard") + "#queues")
 
 
@@ -6387,7 +7086,7 @@ def admin_create_desk_profile():
             )
             replace_desk_profile_groups(db, cur.lastrowid, group_ids)
             db.commit()
-        flash("Desk profile created.")
+        flash("Desk added.")
     except IntegrityError:
         flash("That desk profile already exists.")
     return redirect(url_for("admin_dashboard") + "#desk-profiles")
@@ -6418,7 +7117,7 @@ def admin_update_desk_profile(profile_id):
         )
         replace_desk_profile_groups(db, profile_id, request.form.getlist("group_id"))
         db.commit()
-    flash("Desk profile updated.")
+    flash("Desk updated.")
     return redirect(url_for("admin_dashboard") + "#desk-profiles")
 
 
@@ -6426,7 +7125,7 @@ def admin_update_desk_profile(profile_id):
 @roles_required("admin")
 def admin_delete_desk_profile(profile_id):
     execute("DELETE FROM desk_profiles WHERE id = ?", (profile_id,))
-    flash("Desk profile deleted.")
+    flash("Desk deleted.")
     return redirect(url_for("admin_dashboard") + "#desk-profiles")
 
 
@@ -6449,7 +7148,7 @@ def admin_create_depot():
             flash("Depot added.")
         except IntegrityError:
             flash("That depot already exists.")
-    return redirect(url_for("admin_dashboard"))
+    return redirect(url_for("admin_dashboard") + "#setup")
 
 
 @app.route("/admin/depots/<int:depot_id>/update", methods=["POST"])
@@ -6470,7 +7169,7 @@ def admin_update_depot(depot_id):
         ),
     )
     flash("Depot updated.")
-    return redirect(url_for("admin_dashboard"))
+    return redirect(url_for("admin_dashboard") + "#setup")
 
 
 @app.route("/admin/depots/<int:depot_id>/delete", methods=["POST"])

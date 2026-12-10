@@ -67,8 +67,8 @@ class DriverPortalSmokeTest(PortalTestCase):
         response = self.login("admin", "admin123")
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Admin", response.data)
-        self.assertIn(b"Driver flows", response.data)
-        self.assertIn(b"Dispatcher desk profiles", response.data)
+        self.assertIn(b"Request buttons", response.data)
+        self.assertIn(b"Desks", response.data)
         split = portal.query_one(
             "SELECT form_schema FROM request_types WHERE label = 'Split has been cleared'"
         )
@@ -76,7 +76,7 @@ class DriverPortalSmokeTest(PortalTestCase):
         self.assertIn('"receipt_mode": "none"', split["form_schema"])
         cip = portal.query_one("SELECT id FROM request_types WHERE label = 'CIPs'")
         editor = self.client.get(f"/admin/request-types/{cip['id']}/edit")
-        self.assertIn(b"Edit driver option", editor.data)
+        self.assertIn(b"Edit request button", editor.data)
         self.assertIn(b"Add CIP Start Of Day", editor.data)
 
         self.client.post(
@@ -911,6 +911,124 @@ class DriverScreenTest(PortalTestCase):
         open_count, earlier_count, data = self.lists()
         self.assertEqual((open_count, earlier_count), (0, 1))
         self.assertIn("is-open", data["earlier_html"])
+
+
+class AdminButtonEditorTest(PortalTestCase):
+    """The request button editor: one save, nested follow-ups, ordering and hiding."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.post("/login", data={"username": "admin", "password": "admin123"})
+
+    def tile(self, label):
+        row = portal.query_one("SELECT * FROM request_types WHERE label = ?", (label,))
+        return dict(row), portal.parse_form_schema(row["form_schema"])
+
+    def save(self, type_id, payload):
+        return self.client.post(f"/admin/request-types/{type_id}/save", json=payload).get_json()
+
+    def test_admin_page_has_tabs_and_button_summaries(self):
+        page = self.client.get("/admin").get_data(as_text=True)
+        for text in ["Request buttons", "People", "Regions &amp; depots", "Milk Left Behind",
+                     "1 question", "2 questions + 1 follow-up", "No questions, sends straight away",
+                     "Sent → Acknowledged", "Showing"]:
+            self.assertIn(text, page)
+
+    def test_new_button_goes_last_and_opens_editor(self):
+        response = self.client.post("/admin/request-types/create", data={"label": "Road closed"})
+        self.assertIn("/edit", response.headers["Location"])
+        new, schema = self.tile("Road closed")
+        highest = max(r["sort_order"] for r in portal.query_all("SELECT sort_order FROM request_types"))
+        self.assertEqual(new["sort_order"], highest)
+        self.assertEqual(new["active"], 1)
+        self.assertEqual(schema["fields"], [])
+        self.assertIn(b"Edit request button", self.client.get(response.headers["Location"]).data)
+
+    def test_save_builds_nested_follow_ups(self):
+        item, _ = self.tile("Milk Left Behind")
+        result = self.save(item["id"], {
+            "label": "Milk left", "button_color": "#0f766e", "active": True, "receipt_mode": "ack_done",
+            "note_label": "Anything else?", "note_required": False,
+            "fields": [
+                {"key": "supply_number", "label": "Supply number", "type": "text", "required": True, "supply": True, "parent": None},
+                {"key": "milk_volume", "label": "How much?", "type": "choice", "required": True, "choices": ["Under 500L", "500L+"], "parent": None},
+                {"key": "new_1", "label": "Is it stirring?", "type": "yes_no", "required": True, "parent": {"key": "milk_volume", "equals": "Under 500L"}},
+                {"key": "new_2", "label": "Why not?", "type": "note", "required": False, "parent": {"key": "new_1", "equals": "No"}},
+            ],
+        })
+        self.assertTrue(result["ok"], result)
+        item, schema = self.tile("Milk left")
+        self.assertEqual(item["button_color"], "#0f766e")
+        self.assertEqual(schema["receipt_mode"], "ack_done")
+        self.assertEqual(schema["note_label"], "Anything else?")
+        names = [f["name"] for f in schema["fields"]]
+        self.assertEqual(names[:2], ["supply_number", "milk_volume"])  # existing names kept so history still reads
+        stirring, why = schema["fields"][2], schema["fields"][3]
+        self.assertEqual(stirring["show_when"], {"field": "milk_volume", "equals": "Under 500L"})
+        self.assertEqual(why["show_when"], {"field": stirring["name"], "equals": "No"})
+        # The server's own check follows the chain: "Why not?" only counts when stirring was No.
+        self.assertTrue(portal.field_is_visible(why, {stirring["name"]: "No"}))
+        self.assertFalse(portal.field_is_visible(why, {stirring["name"]: "Yes"}))
+
+    def test_follow_up_to_a_hidden_question_is_not_required(self):
+        item, _ = self.tile("Milk Left Behind")
+        self.save(item["id"], {
+            "label": "Milk Left Behind", "button_color": "#b86b00", "active": True, "receipt_mode": "none",
+            "fields": [
+                {"key": "a", "label": "Big?", "type": "yes_no", "required": True, "parent": None},
+                {"key": "b", "label": "Stirring?", "type": "yes_no", "required": True, "parent": {"key": "a", "equals": "Yes"}},
+                {"key": "c", "label": "Why?", "type": "text", "required": True, "parent": {"key": "b", "equals": "No"}},
+            ],
+        })
+        _, schema = self.tile("Milk Left Behind")
+        with portal.app.test_request_context("/", method="POST", data={"detail_big": "No", "detail_why": "left over"}):
+            details, errors = portal.collect_request_details(schema)
+        self.assertEqual(errors, [])
+        self.assertEqual(details, {"big": "No"})
+
+    def test_save_rejects_bad_input(self):
+        item, before = self.tile("CIPs")
+        result = self.save(item["id"], {
+            "label": "", "fields": [
+                {"key": "x", "label": "", "type": "choice", "choices": ["", " "], "parent": None},
+                {"key": "y", "label": "Orphan", "type": "text", "parent": {"key": "x", "equals": "Gone"}},
+            ],
+        })
+        self.assertFalse(result["ok"])
+        joined = " ".join(result["errors"])
+        self.assertIn("Give the button some text", joined)
+        self.assertIn("needs at least one option", joined)
+        self.assertIn("no longer exists", joined)
+        _, after = self.tile("CIPs")
+        self.assertEqual(before, after)  # nothing half-saved
+
+    def test_duplicate_name_is_refused(self):
+        item, _ = self.tile("CIPs")
+        result = self.save(item["id"], {"label": "Call Me Back", "fields": []})
+        self.assertFalse(result["ok"])
+        self.assertIn("already called", result["errors"][0])
+
+    def test_move_and_hide(self):
+        first = portal.query_all("SELECT id, label FROM request_types ORDER BY sort_order, label")
+        second_id = first[1]["id"]
+        self.client.post(f"/admin/request-types/{second_id}/move/up")
+        order = [r["id"] for r in portal.query_all("SELECT id FROM request_types ORDER BY sort_order, label")]
+        self.assertEqual(order[0], second_id)
+        self.assertEqual(order[1], first[0]["id"])
+
+        self.client.post(f"/admin/request-types/{second_id}/visibility")
+        self.assertNotIn(second_id, [c["id"] for c in portal.request_type_cards()])
+        page = self.client.get("/admin").get_data(as_text=True)
+        self.assertIn("is-hidden", page)
+        self.client.post(f"/admin/request-types/{second_id}/visibility")
+        self.assertIn(second_id, [c["id"] for c in portal.request_type_cards()])
+
+    def test_only_admins_can_edit_buttons(self):
+        other = portal.app.test_client()
+        other.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        item, _ = self.tile("CIPs")
+        self.assertIn(other.post(f"/admin/request-types/{item['id']}/save", json={"label": "x"}).status_code, {302, 403})
+        self.assertEqual(self.tile("CIPs")[0]["label"], "CIPs")
 
 
 class FeedbackTest(PortalTestCase):

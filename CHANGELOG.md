@@ -1,5 +1,15 @@
 # Change log
 
+## Admin made simpler
+
+- Admin is now three tabs: **Request buttons**, **People** and **Regions & depots**, instead of one long page of folding sections. The page remembers the last tab you used.
+- **Request buttons** lists the buttons in the order drivers see them, with a summary of each (how many questions and follow-ups, whether it asks for a supply number, what the driver sees after sending). Move with ↑ ↓ (no more sort numbers), and a **Showing / Hidden** switch on each.
+- New **button editor**: everything on one page with one **Save**. Questions show as a tree, with follow-ups indented under the answer that triggers them, and follow-ups can have their own follow-ups. Options are edited one per box instead of a text area, and renaming an option keeps its follow-ups attached. A tap-through **phone preview** shows exactly what drivers get. Warns before leaving with unsaved changes.
+- Mistakes are caught before saving (blank questions, options with no text or listed twice, two buttons with the same name), and nothing is half-saved.
+- Fixed: on the driver screen, a follow-up of a follow-up could still be asked after the driver went back and changed an earlier answer.
+- **People**: access requests at the top with **Approve** / **Decline**; search plus filters (Drivers, Dispatch, Depot, Admins, Switched off); only the fields that matter for the person's role are shown. "Make inactive" is now **Switch off**, with a reminder that it's better than deleting.
+- **Regions & depots**: depots, regions and desks side by side, with plain explanations of what each one does.
+
 ## Tidier driver list, Drivers page, and access requests on the board
 
 - **Message a driver** has a proper driver list instead of a cramped dropdown. Drivers are grouped as **On the app now**, **Will get a notification** and **Not reachable in the app**, with a search box and **On now** / **Reachable** filters. Each row shows the name, the depot, and the truck they're in when they're on the app. Driver numbers are no longer shown, but you can still search by them.
