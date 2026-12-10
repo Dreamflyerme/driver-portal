@@ -258,6 +258,8 @@ TABLES_WITH_ID = {
     "request_comments",
     "desk_profiles",
     "push_subscriptions",
+    "driver_messages",
+    "feedback",
 }
 
 _INSERT_OR_IGNORE = re.compile(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", re.IGNORECASE)
@@ -554,6 +556,17 @@ def init_db():
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 depot_id INTEGER NOT NULL REFERENCES depots(id) ON DELETE CASCADE,
                 PRIMARY KEY (user_id, depot_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS driver_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                driver_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                sender_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                sender_name TEXT NOT NULL,
+                body TEXT NOT NULL,
+                request_id INTEGER REFERENCES driver_requests(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL,
+                acknowledged_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS feedback (
@@ -1877,6 +1890,25 @@ BASE_TEMPLATE = """
     .compact-record > summary::after{display:none}
     .admin-list-head{display:none}
   }
+  .driver-message{background:#fef3c7;border:2px solid #f59e0b;border-radius:16px;padding:14px 16px;margin-bottom:12px;box-shadow:0 6px 18px rgba(245,158,11,.25)}
+  .driver-message .dm-head{font-weight:900;color:#92400e;text-transform:uppercase;font-size:13px;letter-spacing:.04em}
+  .driver-message .dm-body{font-size:19px;font-weight:700;margin:6px 0;white-space:pre-wrap;color:#0f172a}
+  .driver-message .dm-meta{font-size:13px;color:#92400e;margin-bottom:10px}
+  .driver-message .dm-ack{background:#d97706;font-size:18px;min-height:52px}
+  .driver-open-panel{margin-bottom:14px;padding:14px}
+  .driver-open-panel h2{margin:0 0 10px}
+  .driver-request-list{display:grid;gap:8px}
+  .driver-request{border:1px solid var(--line,#e2e8f0);border-radius:12px;background:#fff}
+  .driver-request.is-open{border-left:5px solid #2563eb}
+  .driver-request.is-finished{opacity:.8}
+  .driver-request summary{list-style:none;cursor:pointer;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:10px 12px;align-items:center}
+  .driver-request summary::-webkit-details-marker{display:none}
+  .driver-request .dr-title{font-weight:900}
+  .driver-request .dr-age{grid-column:1;font-size:13px;color:var(--muted,#64748b)}
+  .driver-request .status{grid-column:2;grid-row:1 / span 2}
+  .driver-request .dr-reply{grid-column:1 / span 2;font-size:14px;background:#f1f5f9;border-radius:8px;padding:6px 8px;margin-top:4px}
+  .driver-request .dr-more{padding:0 12px 12px}
+  #driver-earlier > summary{cursor:pointer}
   .count-dot{display:inline-flex;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#dc2626;color:#fff;font-size:12px;font-weight:900;align-items:center;justify-content:center;margin-left:4px}
   .feedback-kinds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
   .feedback-kinds label{display:flex;align-items:center;gap:8px;border:1px solid var(--line,#cbd5e1);border-radius:12px;padding:12px;font-weight:700;cursor:pointer}
@@ -2596,8 +2628,10 @@ def driver_home():
     redirect_response = require_shift_profile()
     if redirect_response:
         return redirect_response
-    requests = driver_request_rows(current_user()["id"])
+    user_id = current_user()["id"]
+    requests = driver_request_rows(user_id)
     body = """
+    <div id="driver-messages">{% include 'driver_message_items' %}</div>
     <section class="hero driver-hero">
       <div>
         <h1>Send Dispatch a note</h1>
@@ -2637,6 +2671,10 @@ def driver_home():
         show();
       })();
     </script>
+    <section class="panel driver-open-panel" id="driver-open-panel" {% if not top_items %}hidden{% endif %}>
+      <h2>Your requests</h2>
+      <div id="driver-open" class="driver-request-list">{% with items = top_items %}{% include 'driver_request_items' %}{% endwith %}</div>
+    </section>
     <div class="grid two driver-layout">
       <section class="panel driver-send-panel">
         <form id="request-form" method="post" action="{{ url_for('create_driver_request') }}">
@@ -2663,20 +2701,24 @@ def driver_home():
         </form>
       </section>
       <section class="panel driver-history-panel">
-        <div class="inline" style="justify-content: space-between; margin-bottom: 10px;">
-          <h2 style="margin: 0;">Recent notes</h2>
-          <span class="small" id="last-updated">Live</span>
-        </div>
-        <div id="driver-requests" class="list">{% include 'driver_request_items' %}</div>
+        <details id="driver-earlier">
+          <summary><h2 style="margin:0;display:inline;">Earlier requests <span id="driver-earlier-count" class="small">({{ earlier_items|length }})</span></h2></summary>
+          <p class="small" style="margin:8px 0;">Finished requests move here after {{ done_minutes }} minutes, and unanswered ones after {{ open_hours }} hours. Everything clears after 24 hours.</p>
+          <div id="driver-earlier-list" class="driver-request-list">{% with items = earlier_items %}{% include 'driver_request_items' %}{% endwith %}</div>
+        </details>
       </section>
     </div>
     <script>
       function escapeHtml(value) {
         return String(value || "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[char]));
       }
-      function renderDetails(details) {
-        if (!details || !details.length) return "";
-        return `<div class="meta" style="margin-top:8px;">${details.map((detail) => `<strong>${escapeHtml(detail.label)}:</strong> ${escapeHtml(detail.value)}`).join("<br>")}</div>`;
+      function swapList(id, html) {
+        const box = document.getElementById(id);
+        if (box.dataset.html === html) return;
+        const openIds = Array.from(box.querySelectorAll("details[open]")).map((el) => el.dataset.requestId);
+        box.innerHTML = html;
+        box.dataset.html = html;
+        openIds.forEach((rid) => { const el = box.querySelector(`details[data-request-id="${rid}"]`); if (el) el.open = true; });
       }
       async function refreshDriverRequests() {
         try {
@@ -2686,17 +2728,17 @@ def driver_home():
           });
           if (!response.ok) return;
           const data = await response.json();
-          if (!data.ok || !Array.isArray(data.requests)) return;
-          document.getElementById("driver-requests").innerHTML = data.requests.map((item) => `
-            <article class="item"><div class="item-head"><strong>${escapeHtml(item.request_type_label)}</strong><div class="inline" style="gap:8px;"><span class="status ${item.driver_status_class}">${escapeHtml(item.driver_status_label)}</span><button class="btn ghost compact driver-delete-request" type="button" data-request-id="${item.id}" aria-label="Delete request from Recent Notes">Delete</button></div></div>
-            <div class="meta">${escapeHtml(item.created_at)} · ${escapeHtml(item.depot_name)} · Truck ${escapeHtml(item.truck_number)}</div>${renderDetails(item.details)}
-            ${item.note ? `<p style="margin-top:8px;">${escapeHtml(item.note)}</p>` : ""}
-            ${item.comments.map((comment) => `<div class="comment"><strong>${escapeHtml(comment.author_name)}</strong><div>${escapeHtml(comment.body)}</div><div class="meta">${escapeHtml(comment.created_at)}</div></div>`).join("")}</article>`).join("") || `<div class="item"><p>No requests yet.</p></div>`;
-          document.getElementById("last-updated").textContent = "Updated " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+          if (!data.ok) return;
+          const messages = document.getElementById("driver-messages");
+          if (messages.dataset.html !== data.messages_html) { messages.innerHTML = data.messages_html; messages.dataset.html = data.messages_html; }
+          swapList("driver-open", data.open_html);
+          swapList("driver-earlier-list", data.earlier_html);
+          document.getElementById("driver-open-panel").hidden = data.open_count === 0;
+          document.getElementById("driver-earlier-count").textContent = `(${data.earlier_count})`;
         } catch (_) {}
       }
       async function deleteDriverRequest(requestId) {
-        if (!confirm("Remove this request from Recent Notes?")) return;
+        if (!confirm("Remove this request from your list?")) return;
         try {
           const response = await fetch(`/driver/request/${requestId}/delete`, {
             method: "POST",
@@ -2708,9 +2750,26 @@ def driver_home():
           alert("Could not remove the request. Please try again.");
         }
       }
-      document.getElementById("driver-requests").addEventListener("click", (event) => {
-        const button = event.target.closest(".driver-delete-request");
-        if (button) deleteDriverRequest(button.dataset.requestId);
+      async function acknowledgeMessage(button) {
+        button.disabled = true; button.textContent = "Saving…";
+        try {
+          const response = await fetch(`/driver/messages/${button.dataset.messageId}/ack`, {
+            method: "POST",
+            headers: {"X-Requested-With": "fetch", "Accept": "application/json"}
+          });
+          if (!response.ok) throw new Error("ack failed");
+          button.closest(".driver-message").remove();
+          refreshDriverRequests();
+        } catch (_) {
+          button.disabled = false; button.textContent = "Got it";
+          alert("Could not save. Check your signal and try again.");
+        }
+      }
+      document.addEventListener("click", (event) => {
+        const remove = event.target.closest(".driver-delete-request");
+        if (remove) { event.preventDefault(); deleteDriverRequest(remove.dataset.requestId); return; }
+        const ack = event.target.closest(".dm-ack");
+        if (ack) acknowledgeMessage(ack);
       });
 
       const requestTypes = {{ request_types_json|tojson }};
@@ -2857,7 +2916,18 @@ def driver_home():
       setInterval(refreshDriverRequests, 5000);
     </script>
     """
-    return render_page("Driver", body, profile=session["shift_profile"], request_types=request_type_cards(), request_types_json=request_type_cards(), requests=requests)
+    return render_page(
+        "Driver",
+        body,
+        profile=session["shift_profile"],
+        request_types=request_type_cards(),
+        request_types_json=request_type_cards(),
+        top_items=[item for item in requests if item["on_top"]],
+        earlier_items=[item for item in requests if not item["on_top"]],
+        messages=driver_open_messages(user_id),
+        done_minutes=DRIVER_DONE_VISIBLE_MINUTES,
+        open_hours=DRIVER_OPEN_VISIBLE_HOURS,
+    )
 
 
 app.jinja_loader = ChoiceLoader(
@@ -2866,34 +2936,40 @@ app.jinja_loader = ChoiceLoader(
         DictLoader(
             {
                 "driver_request_items": """
-      {% for item in requests %}
-        <article class="item">
-          <div class="item-head">
-            <strong>{{ item.request_type_label }}</strong>
-            <div class="inline" style="gap:8px;">
-              <span class="status {{ item.driver_status_class }}">{{ item.driver_status_label }}</span>
-              <button class="btn ghost compact driver-delete-request" type="button" data-request-id="{{ item.id }}" aria-label="Delete request from Recent Notes">Delete</button>
-            </div>
+      {% for item in items %}
+        <details class="driver-request {{ 'is-open' if item.is_open else 'is-finished' }}" data-request-id="{{ item.id }}">
+          <summary>
+            <span class="dr-title">{{ item.request_type_label }}</span>
+            <span class="status {{ item.driver_status_class }}">{{ item.driver_status_label }}</span>
+            <span class="dr-age">{{ 'Just now' if item.age == '0m' else item.age ~ ' ago' }}</span>
+            {% if item.latest_reply %}<span class="dr-reply"><strong>Dispatch:</strong> {{ item.latest_reply }}</span>{% endif %}
+          </summary>
+          <div class="dr-more">
+            <div class="meta">{{ item.created_at }} · {{ item.depot_name }} · Truck {{ item.truck_number }}</div>
+            {% if item.details %}
+              <div class="meta" style="margin-top: 6px;">
+                {% for detail in item.details %}<strong>{{ detail.label }}:</strong> {{ detail.value }}{% if not loop.last %}<br>{% endif %}{% endfor %}
+              </div>
+            {% endif %}
+            {% if item.note %}<p style="margin-top: 6px;">{{ item.note }}</p>{% endif %}
+            {% for comment in item.comments %}
+              <div class="comment"><strong>{{ comment.author_name }}</strong><div>{{ comment.body }}</div><div class="meta">{{ comment.created_at }}</div></div>
+            {% endfor %}
+            <button class="btn ghost compact driver-delete-request" type="button" data-request-id="{{ item.id }}" style="margin-top:8px;">Remove from my list</button>
           </div>
-          <div class="meta">{{ item.created_at }} · {{ item.depot_name }} · Truck {{ item.truck_number }}</div>
-          {% if item.details %}
-            <div class="meta" style="margin-top: 8px;">
-              {% for detail in item.details %}
-                <strong>{{ detail.label }}:</strong> {{ detail.value }}{% if not loop.last %}<br>{% endif %}
-              {% endfor %}
-            </div>
-          {% endif %}
-          {% if item.note %}<p style="margin-top: 8px;">{{ item.note }}</p>{% endif %}
-          {% for comment in item.comments %}
-            <div class="comment">
-              <strong>{{ comment.author_name }}</strong>
-              <div>{{ comment.body }}</div>
-              <div class="meta">{{ comment.created_at }}</div>
-            </div>
-          {% endfor %}
-        </article>
+        </details>
       {% else %}
-        <div class="item"><p>No requests yet.</p></div>
+        <p class="small" style="margin:0;">Nothing here.</p>
+      {% endfor %}
+    """,
+                "driver_message_items": """
+      {% for message in messages %}
+        <section class="driver-message" role="alert">
+          <div class="dm-head">Message from Dispatch</div>
+          <p class="dm-body">{{ message.body }}</p>
+          <div class="dm-meta">{{ message.sender_name }} · {{ 'just now' if message.age == '0m' else message.age ~ ' ago' }}</div>
+          <button class="btn full dm-ack" type="button" data-message-id="{{ message.id }}">Got it</button>
+        </section>
       {% endfor %}
     """
             }
@@ -2971,6 +3047,23 @@ def create_driver_request():
     return redirect(url_for("driver_home"))
 
 
+DRIVER_DONE_VISIBLE_MINUTES = 30
+# Requests Dispatch never answers stop crowding the top of the driver's screen after this.
+DRIVER_OPEN_VISIBLE_HOURS = 4
+
+
+def driver_finished_at(row, receipt_mode):
+    """When a request stopped needing the driver's attention (None while still open)."""
+    if row["status"] == "done":
+        return row["completed_at"] or row["acknowledged_at"] or row["created_at"]
+    if receipt_mode == "ack_only" and row["status"] == "acknowledged":
+        return row["acknowledged_at"] or row["created_at"]
+    if receipt_mode == "none":
+        # The driver never hears back on these, so treat them as finished once sent.
+        return row["created_at"]
+    return None
+
+
 def driver_request_rows(user_id):
     # Recent Notes is a short-lived driver inbox. Items older than 24 hours are
     # automatically removed from the driver's view, while Dispatch retains its
@@ -2985,16 +3078,22 @@ def driver_request_rows(user_id):
         SELECT *
         FROM driver_requests
         WHERE driver_user_id = ? AND COALESCE(driver_hidden, 0) = 0
-        ORDER BY
-          CASE status WHEN 'new' THEN 1 WHEN 'acknowledged' THEN 2 ELSE 3 END,
-          created_at DESC
-        LIMIT 25
+        ORDER BY created_at DESC
+        LIMIT 50
         """,
         (user_id,),
     )
     requests = []
+    now = datetime.now(timezone.utc)
     for row in rows:
         item = enrich_request_item(row)
+        finished_at = parse_iso(driver_finished_at(row, item["receipt_mode"]))
+        item["is_open"] = finished_at is None
+        if item["is_open"]:
+            created = parse_iso(row["created_at"])
+            item["on_top"] = not created or now - created < timedelta(hours=DRIVER_OPEN_VISIBLE_HOURS)
+        else:
+            item["on_top"] = now - finished_at < timedelta(minutes=DRIVER_DONE_VISIBLE_MINUTES)
         item["comments"] = rows_to_dicts(
             query_all(
                 """
@@ -3008,7 +3107,10 @@ def driver_request_rows(user_id):
         ) if item["receipt_mode"] != "none" else []
         for comment in item["comments"]:
             comment["created_at"] = format_local_datetime(comment["created_at"])
+        item["latest_reply"] = item["comments"][-1]["body"] if item["comments"] else ""
         requests.append(item)
+    # Open requests first, then ones that have just finished; newest first within each.
+    requests.sort(key=lambda item: not item["is_open"])
     return requests
 
 
@@ -3033,7 +3135,19 @@ def hide_driver_request(request_id):
 @app.route("/api/driver/requests")
 @roles_required("driver")
 def driver_requests_api():
-    response = jsonify({"ok": True, "requests": driver_request_rows(current_user()["id"])})
+    user_id = current_user()["id"]
+    requests = driver_request_rows(user_id)
+    top = [item for item in requests if item["on_top"]]
+    earlier = [item for item in requests if not item["on_top"]]
+    response = jsonify({
+        "ok": True,
+        "requests": requests,
+        "messages_html": render_template_string("{% include 'driver_message_items' %}", messages=driver_open_messages(user_id)),
+        "open_html": render_template_string("{% include 'driver_request_items' %}", items=top),
+        "earlier_html": render_template_string("{% include 'driver_request_items' %}", items=earlier),
+        "open_count": len(top),
+        "earlier_count": len(earlier),
+    })
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -3310,7 +3424,7 @@ def dispatch_dashboard():
           </thead>
           <tbody>
             {% for item in rows %}
-              <tr class="dispatch-row {{ item.row_class }}" data-request-id="{{ item.id }}" data-request-status="{{ item.status }}" data-request-title="#{{ item.id }} - {{ item.request_type_label }}">
+              <tr class="dispatch-row {{ item.row_class }}" data-request-id="{{ item.id }}" data-request-status="{{ item.status }}" data-request-title="#{{ item.id }} - {{ item.request_type_label }}" data-driver-id="{{ item.driver_user_id or '' }}" data-driver-name="{{ item.driver_name }}">
                 <td class="c-age"><strong>{{ item.age }}</strong></td>
                 <td class="select-cell c-select">
                   {% if item.status == 'done' %}
@@ -3573,6 +3687,7 @@ def dispatch_dashboard():
           </div>
           <p class="small" style="margin-top: 8px;">Active only hides Done items. Full list shows New, Acknowledged, and Done for the selected desk/queues.</p>
           <span class="live-indicator" id="dispatch-live-status">Live refresh on</span>
+          <a class="btn compact" style="margin-left:8px;" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
         </div>
         <details class="filter-panel" id="dispatch-filters" open>
         <summary class="btn ghost filter-toggle">Filters{% if filters.status or filters.depot_id or filters.search %} (on){% endif %}</summary>
@@ -3636,6 +3751,7 @@ def dispatch_dashboard():
       {{ request_table(visible_requests) }}
     </section>
     <div class="context-menu" id="queue-menu">
+      <button id="queue-menu-message" class="btn full" type="button" style="margin-bottom: 8px;">Message driver</button>
       <button id="queue-menu-note" class="btn ghost full" type="button" style="margin-bottom: 10px;">Add dispatcher note</button>
       <form id="queue-menu-form" method="post">
         <h3 style="margin-bottom: 10px;">Reassign queue</h3>
@@ -3652,6 +3768,25 @@ def dispatch_dashboard():
       <form id="queue-menu-delete-form" method="post" style="margin-top: 8px;" onsubmit="return confirm('Delete this Done request? This will remove its comments too.');">
         <button id="queue-menu-delete-button" class="btn red full" type="submit">Delete Done request</button>
       </form>
+    </div>
+    <div class="modal-backdrop" id="message-modal">
+      <div class="modal">
+        <form id="message-modal-form" method="post" action="{{ url_for('dispatch_messages') }}">
+          <div class="item-head">
+            <h2 id="message-modal-title">Message driver</h2>
+            <button class="btn ghost" id="message-modal-close" type="button">Close</button>
+          </div>
+          <input type="hidden" name="driver_user_id" id="message-modal-driver">
+          <input type="hidden" name="request_id" id="message-modal-request">
+          <input type="hidden" name="return_to" value="{{ request.full_path }}">
+          <p class="small">It stays at the top of the driver's screen until they tap Got it.</p>
+          <div class="field">
+            <label for="message-modal-body">Message</label>
+            <textarea id="message-modal-body" name="body" required maxlength="500" placeholder="For example: Please call the depot when you're stopped."></textarea>
+          </div>
+          <button class="btn full" type="submit">Send to driver</button>
+        </form>
+      </div>
     </div>
     <div class="modal-backdrop" id="note-modal">
       <div class="modal">
@@ -3684,8 +3819,22 @@ def dispatch_dashboard():
       const noteModalTitle = document.getElementById("note-modal-title");
       const noteModalClose = document.getElementById("note-modal-close");
       const dispatcherNote = document.getElementById("dispatcher-note");
+      const messageModal = document.getElementById("message-modal");
+      const messageBody = document.getElementById("message-modal-body");
+      function openMessageModal(row) {
+        hideQueueMenu();
+        document.getElementById("message-modal-driver").value = row.dataset.driverId;
+        document.getElementById("message-modal-request").value = row.dataset.requestId;
+        document.getElementById("message-modal-title").textContent = `Message ${row.dataset.driverName}`;
+        messageBody.value = "";
+        messageModal.style.display = "flex";
+        messageBody.focus();
+      }
+      function closeMessageModal() {
+        messageModal.style.display = "none";
+      }
       function dispatchOverlayOpen() {
-        return queueMenu.style.display === "block" || noteModal.style.display === "flex" || document.body.classList.contains("multi-select-active");
+        return queueMenu.style.display === "block" || noteModal.style.display === "flex" || messageModal.style.display === "flex" || document.body.classList.contains("multi-select-active");
       }
       function selectedDoneCount() {
         return document.querySelectorAll(".done-select:checked").length;
@@ -3728,6 +3877,9 @@ def dispatch_dashboard():
         queueMenuRow = row;
         queueMenuForm.action = `/dispatch/request/${row.dataset.requestId}/reassign`;
         queueMenuDeleteForm.action = `/dispatch/request/${row.dataset.requestId}/delete`;
+        const messageButton = document.getElementById("queue-menu-message");
+        messageButton.disabled = !row.dataset.driverId;
+        messageButton.textContent = row.dataset.driverId ? `Message ${row.dataset.driverName}` : "Driver account removed";
         const canDelete = row.dataset.requestStatus === "done";
         queueMenuDeleteButton.disabled = !canDelete;
         queueMenuDeleteButton.textContent = canDelete ? "Delete Done request" : "Delete only available for Done";
@@ -3750,6 +3902,13 @@ def dispatch_dashboard():
         event.stopPropagation();
         openQueueMenu(more.closest(".dispatch-row"), event);
       }, true);
+      document.getElementById("queue-menu-message").addEventListener("click", () => {
+        if (queueMenuRow && queueMenuRow.dataset.driverId) openMessageModal(queueMenuRow);
+      });
+      document.getElementById("message-modal-close").addEventListener("click", closeMessageModal);
+      messageModal.addEventListener("click", (event) => {
+        if (event.target === messageModal) closeMessageModal();
+      });
       document.getElementById("queue-menu-note").addEventListener("click", () => {
         if (queueMenuRow) openNoteModal(queueMenuRow);
       });
@@ -3782,6 +3941,7 @@ def dispatch_dashboard():
         if (event.key === "Escape") {
           hideQueueMenu();
           closeNoteModal();
+          closeMessageModal();
         }
       });
       const deskProfileSelect = document.getElementById("desk-profile-select");
@@ -4456,6 +4616,187 @@ def complete_request(request_id):
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
+DRIVER_MESSAGE_MAX_LENGTH = 500
+
+
+def message_driver_options():
+    """Active drivers Dispatch can send a message to."""
+    return rows_to_dicts(query_all(
+        """
+        SELECT u.id, u.display_name, u.driver_number, d.name AS depot_name
+        FROM users u
+        LEFT JOIN depots d ON d.id = u.home_depot_id
+        WHERE COALESCE(u.access_role, u.role) = 'driver' AND u.active = 1
+        ORDER BY u.display_name, u.driver_number
+        """
+    ))
+
+
+def driver_open_messages(user_id):
+    """Messages from Dispatch the driver hasn't tapped "Got it" on yet."""
+    items = rows_to_dicts(query_all(
+        """
+        SELECT id, sender_name, body, created_at
+        FROM driver_messages
+        WHERE driver_user_id = ? AND acknowledged_at IS NULL
+        ORDER BY id DESC
+        """,
+        (user_id,),
+    ))
+    for item in items:
+        item["when"] = format_local_datetime(item["created_at"])
+        item["age"] = format_age(item["created_at"])
+    return items
+
+
+def notify_driver_of_message(driver_user_id, message_id, body):
+    subscriptions = query_all("SELECT * FROM push_subscriptions WHERE user_id = ?", (driver_user_id,))
+    send_push(
+        subscriptions,
+        {
+            "title": "Message from Dispatch",
+            "body": body,
+            "url": url_for("driver_home"),
+            "tag": f"message-{message_id}",
+        },
+    )
+
+
+@app.route("/dispatch/messages", methods=["GET", "POST"])
+@roles_required("dispatch", "admin")
+def dispatch_messages():
+    user = current_user()
+    if request.method == "POST":
+        return_to = safe_return_path(request.form.get("return_to")) or url_for("dispatch_messages")
+        body = request.form.get("body", "").strip()
+        driver = query_one(
+            "SELECT id, display_name FROM users WHERE id = ? AND COALESCE(access_role, role) = 'driver' AND active = 1",
+            (request.form.get("driver_user_id") or 0,),
+        )
+        request_id = request.form.get("request_id") or None
+        if request_id and not query_one("SELECT id FROM driver_requests WHERE id = ?", (request_id,)):
+            request_id = None
+        if not driver:
+            flash("Choose a driver to send the message to.")
+        elif not body:
+            flash("Type a message first.")
+        elif len(body) > DRIVER_MESSAGE_MAX_LENGTH:
+            flash(f"Please keep messages under {DRIVER_MESSAGE_MAX_LENGTH} characters.")
+        else:
+            message_id = execute(
+                """
+                INSERT INTO driver_messages (driver_user_id, sender_user_id, sender_name, body, request_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (driver["id"], user["id"], user["display_name"], body, request_id, now_iso()),
+            )
+            notify_driver_of_message(driver["id"], message_id, body)
+            flash(f"Message sent to {driver['display_name']}. It stays on their screen until they tap Got it.")
+        return redirect(return_to)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    sent = rows_to_dicts(query_all(
+        """
+        SELECT m.*, u.display_name AS driver_name, u.driver_number
+        FROM driver_messages m
+        LEFT JOIN users u ON u.id = m.driver_user_id
+        WHERE m.created_at >= ?
+        ORDER BY m.id DESC
+        LIMIT 200
+        """,
+        (cutoff,),
+    ))
+    for item in sent:
+        item["when"] = format_local_datetime(item["created_at"])
+        item["seen"] = format_local_datetime(item["acknowledged_at"]) if item["acknowledged_at"] else ""
+    body = """
+    <section class="hero">
+      <div>
+        <h1>Messages to drivers</h1>
+        <p>A message stays at the top of the driver's screen until they tap <strong>Got it</strong>. Their phone also gets a notification if they've turned notifications on.</p>
+      </div>
+      <a class="btn ghost" href="{{ url_for('dispatch_dashboard') }}">Back to board</a>
+    </section>
+    <div class="grid two">
+      <section class="panel">
+        <h2>New message</h2>
+        <form method="post">
+          <div class="field">
+            <label for="message-driver-search">Driver</label>
+            <input id="message-driver-search" type="search" placeholder="Type a name or driver number to filter" autocomplete="off">
+            <select id="message-driver" name="driver_user_id" required size="6" style="margin-top:8px;">
+              {% for driver in drivers %}
+                <option value="{{ driver.id }}" {% if driver.id == chosen %}selected{% endif %}>{{ driver.display_name }}{% if driver.driver_number %} · #{{ driver.driver_number }}{% endif %}{% if driver.depot_name %} · {{ driver.depot_name }}{% endif %}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field">
+            <label for="message-body">Message</label>
+            <textarea id="message-body" name="body" rows="4" maxlength="{{ max_length }}" required placeholder="For example: Please call the depot when you're stopped."></textarea>
+          </div>
+          <button class="btn full" type="submit">Send to driver</button>
+        </form>
+      </section>
+      <section class="panel">
+        <h2>Sent in the last 7 days</h2>
+        <div class="list">
+          {% for item in sent %}
+            <article class="item">
+              <div class="item-head">
+                <strong>{{ item.driver_name or 'Removed driver' }}{% if item.driver_number %} · #{{ item.driver_number }}{% endif %}</strong>
+                {% if item.seen %}<span class="status-badge active">Got it {{ item.seen[-5:] }}</span>{% else %}<span class="status-badge pending">Not seen yet</span>{% endif %}
+              </div>
+              <p style="margin:6px 0;white-space:pre-wrap;">{{ item.body }}</p>
+              <div class="meta">From {{ item.sender_name }} · {{ item.when }}{% if item.request_id %} · About request #{{ item.request_id }}{% endif %}</div>
+            </article>
+          {% else %}
+            <div class="item"><p>No messages sent yet.</p></div>
+          {% endfor %}
+        </div>
+      </section>
+    </div>
+    <script>
+      (function () {
+        const search = document.getElementById("message-driver-search");
+        const select = document.getElementById("message-driver");
+        search.addEventListener("input", () => {
+          const q = search.value.trim().toLowerCase();
+          let first = null;
+          Array.from(select.options).forEach((option) => {
+            const match = !q || option.text.toLowerCase().includes(q);
+            option.hidden = !match;
+            if (match && !first) first = option;
+          });
+          if (first && (!select.selectedOptions.length || select.selectedOptions[0].hidden)) first.selected = true;
+        });
+      })();
+    </script>
+    """
+    try:
+        chosen = int(request.args.get("driver", 0))
+    except ValueError:
+        chosen = 0
+    return render_page(
+        "Driver messages",
+        body,
+        drivers=message_driver_options(),
+        sent=sent,
+        chosen=chosen,
+        max_length=DRIVER_MESSAGE_MAX_LENGTH,
+    )
+
+
+@app.route("/driver/messages/<int:message_id>/ack", methods=["POST"])
+@roles_required("driver")
+def acknowledge_driver_message(message_id):
+    execute(
+        "UPDATE driver_messages SET acknowledged_at = ? WHERE id = ? AND driver_user_id = ? AND acknowledged_at IS NULL",
+        (now_iso(), message_id, current_user()["id"]),
+    )
+    if wants_json():
+        return jsonify(ok=True)
+    return redirect(url_for("driver_home"))
+
+
 FEEDBACK_KINDS = ["Something's broken", "Confusing", "Idea", "Other"]
 FEEDBACK_MAX_LENGTH = 2000
 
@@ -4463,7 +4804,7 @@ FEEDBACK_MAX_LENGTH = 2000
 def safe_return_path(value):
     """Only send people back to a page on this site."""
     value = (value or "").strip()
-    if value.startswith("/") and not value.startswith("//") and len(value) <= 200:
+    if value.startswith("/") and not value.startswith("//") and "\\" not in value and len(value) <= 500:
         return value
     return ""
 

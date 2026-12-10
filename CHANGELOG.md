@@ -1,5 +1,12 @@
 # Change log
 
+## Messages to drivers and a tidier driver screen
+
+- Dispatch can send a driver a free-text message: **Message a driver** on the board (pick any driver), or **Message driver** in a request's ⋯ menu. It sits at the very top of the driver's screen in yellow until they tap **Got it**, and their phone gets a notification if notifications are on. **Messages to drivers** shows the last 7 days, with "Not seen yet" or the time they tapped Got it.
+- The driver's open requests now sit at the top, above the request buttons, as short cards: request, status, how long ago, and Dispatch's latest reply. Tap a card to see the full details.
+- Finished requests stay at the top for 30 minutes, then move to a folded **Earlier requests** list. Requests Dispatch never answered move there after 4 hours. Notes with no driver receipt count as finished once sent. Everything still clears after 24 hours.
+- Stored in a new `driver_messages` table, created automatically on the next start.
+
 ## Feedback from drivers and dispatchers
 
 - New **Feedback** link in the top bar for drivers, dispatchers and depot users. They pick what kind it is (Something's broken, Confusing, Idea, Other) and write a short note.

@@ -505,6 +505,145 @@ class PcPageAlertsTest(PortalTestCase):
         self.assertIn('id="pc-push"', page)
         self.assertIn("/dispatch/alerts", page)
 
+class DriverMessagesTest(PortalTestCase):
+    """Dispatch can send a driver a message that stays up until they tap Got it."""
+
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        portal.app.config.update(
+            PUSH_SYNC=True,
+            PUSH_SENDER=lambda sub, payload: self.sent.append((sub["endpoint"], payload)),
+        )
+        self.driver_id = portal.query_one("SELECT id FROM users WHERE username = 'demo_driver'")["id"]
+
+    def tearDown(self):
+        portal.app.config.pop("PUSH_SENDER", None)
+        portal.app.config.pop("PUSH_SYNC", None)
+        super().tearDown()
+
+    def client_for(self, username, password):
+        client = portal.app.test_client()
+        client.post("/login", data={"username": username, "password": password})
+        return client
+
+    def ready_driver(self):
+        driver = self.client_for("demo_driver", "driver123")
+        depot = portal.query_one("SELECT id FROM depots ORDER BY id")["id"]
+        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": depot})
+        return driver
+
+    def test_message_stays_until_driver_taps_got_it(self):
+        driver = self.ready_driver()
+        driver.post("/push/subscribe", json={"subscription": {"endpoint": "https://push.example/driver", "keys": {"p256dh": "p", "auth": "a"}}, "device_kind": "phone"})
+        dispatch = self.client_for("demo_dispatch", "dispatch123")
+        response = dispatch.post("/dispatch/messages", data={"driver_user_id": self.driver_id, "body": "Call the depot please", "return_to": "/dispatch"})
+        self.assertTrue(response.headers["Location"].endswith("/dispatch"))
+        self.assertEqual(self.sent[-1][0], "https://push.example/driver")
+        self.assertEqual(self.sent[-1][1]["title"], "Message from Dispatch")
+
+        page = driver.get("/driver").get_data(as_text=True)
+        self.assertIn("Call the depot please", page)
+        self.assertIn("Got it", page)
+        self.assertIn("Call the depot please", driver.get("/api/driver/requests").get_json()["messages_html"])
+        self.assertIn("Not seen yet", dispatch.get("/dispatch/messages").get_data(as_text=True))
+
+        message_id = portal.query_one("SELECT id FROM driver_messages")["id"]
+        driver.post(f"/driver/messages/{message_id}/ack", headers={"X-Requested-With": "fetch"})
+        self.assertNotIn("Call the depot please", driver.get("/driver").get_data(as_text=True))
+        self.assertIn("Got it ", dispatch.get("/dispatch/messages").get_data(as_text=True))
+
+    def test_only_the_right_driver_can_clear_a_message(self):
+        admin = self.client_for("admin", "admin123")
+        admin.post("/admin/users/create", data={"username": "9001", "display_name": "Other Driver", "password": "temp123", "role": "driver"})
+        portal.execute("UPDATE users SET must_change_password = 0 WHERE username = '9001'")
+        self.client_for("demo_dispatch", "dispatch123").post("/dispatch/messages", data={"driver_user_id": self.driver_id, "body": "Hello"})
+        message_id = portal.query_one("SELECT id FROM driver_messages")["id"]
+        other = self.client_for("9001", "temp123")
+        other.post(f"/driver/messages/{message_id}/ack", headers={"X-Requested-With": "fetch"})
+        self.assertIsNone(portal.query_one("SELECT acknowledged_at FROM driver_messages")["acknowledged_at"])
+
+    def test_bad_messages_are_refused(self):
+        dispatch = self.client_for("demo_dispatch", "dispatch123")
+        dispatch_id = portal.query_one("SELECT id FROM users WHERE username = 'demo_dispatch'")["id"]
+        dispatch.post("/dispatch/messages", data={"driver_user_id": self.driver_id, "body": "   "})
+        dispatch.post("/dispatch/messages", data={"driver_user_id": dispatch_id, "body": "Not a driver"})
+        dispatch.post("/dispatch/messages", data={"driver_user_id": 99999, "body": "Nobody"})
+        self.assertIsNone(portal.query_one("SELECT id FROM driver_messages"))
+        driver = self.client_for("demo_driver", "driver123")
+        self.assertEqual(driver.post("/dispatch/messages", data={"driver_user_id": self.driver_id, "body": "Hi"}).status_code, 403)
+
+    def test_board_offers_message_driver(self):
+        driver = self.ready_driver()
+        rt = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
+        driver.post("/driver/request", data={"request_type_id": rt["id"]}, headers={"X-Requested-With": "fetch"})
+        board = self.client_for("demo_dispatch", "dispatch123").get("/dispatch").get_data(as_text=True)
+        self.assertIn('id="queue-menu-message"', board)
+        self.assertIn(f'data-driver-id="{self.driver_id}"', board)
+        self.assertIn('href="/dispatch/messages"', board)
+
+
+class DriverScreenTest(PortalTestCase):
+    """Open requests sit at the top; finished ones move to Earlier after a while."""
+
+    def setUp(self):
+        super().setUp()
+        self.driver = portal.app.test_client()
+        self.driver.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        depot = portal.query_one("SELECT id FROM depots ORDER BY id")["id"]
+        self.driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": depot})
+
+    def send(self, label):
+        rt = portal.query_one("SELECT id FROM request_types WHERE label = ?", (label,))
+        self.driver.post("/driver/request", data={"request_type_id": rt["id"], "detail_free_text": "hi", "note": "hi"}, headers={"X-Requested-With": "fetch"})
+        return portal.query_one("SELECT id FROM driver_requests ORDER BY id DESC")["id"]
+
+    def lists(self):
+        data = self.driver.get("/api/driver/requests").get_json()
+        return data["open_count"], data["earlier_count"], data
+
+    def minutes_ago(self, minutes):
+        from datetime import datetime, timedelta, timezone
+        value = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        return value.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+    def test_open_request_stays_on_top_until_finished(self):
+        request_id = self.send("Call Me Back")
+        open_count, earlier_count, data = self.lists()
+        self.assertEqual((open_count, earlier_count), (1, 0))
+        self.assertIn("is-open", data["open_html"])
+        page = self.driver.get("/driver").get_data(as_text=True)
+        self.assertLess(page.index("Your requests"), page.index("What do you need?"))
+
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        dispatch.post(f"/dispatch/request/{request_id}/acknowledge", data={"comment": "Calling you now"})
+        open_count, earlier_count, data = self.lists()
+        self.assertEqual((open_count, earlier_count), (1, 0))
+        self.assertIn("is-finished", data["open_html"])
+        self.assertIn("Calling you now", data["open_html"])
+
+        portal.execute("UPDATE driver_requests SET acknowledged_at = ? WHERE id = ?", (self.minutes_ago(31), request_id))
+        open_count, earlier_count, data = self.lists()
+        self.assertEqual((open_count, earlier_count), (0, 1))
+        self.assertIn("Call Me Back", data["earlier_html"])
+
+    def test_notes_without_replies_move_down_after_a_while(self):
+        request_id = self.send("Free Text")
+        self.assertEqual(self.lists()[:2], (1, 0))
+        portal.execute("UPDATE driver_requests SET created_at = ? WHERE id = ?", (self.minutes_ago(31), request_id))
+        self.assertEqual(self.lists()[:2], (0, 1))
+
+    def test_unanswered_requests_move_down_after_hours(self):
+        request_id = self.send("Call Me Back")
+        portal.execute("UPDATE driver_requests SET created_at = ? WHERE id = ?", (self.minutes_ago(3 * 60), request_id))
+        self.assertEqual(self.lists()[:2], (1, 0))
+        portal.execute("UPDATE driver_requests SET created_at = ? WHERE id = ?", (self.minutes_ago(4 * 60 + 1), request_id))
+        open_count, earlier_count, data = self.lists()
+        self.assertEqual((open_count, earlier_count), (0, 1))
+        self.assertIn("is-open", data["earlier_html"])
+
+
 class FeedbackTest(PortalTestCase):
     """Anyone logged in can send feedback; only admins can read it."""
 
