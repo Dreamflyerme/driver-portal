@@ -448,6 +448,7 @@ def migrate_db(db):
     ensure_column(db, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0")
     ensure_column(db, "users", "default_truck_number", "TEXT")
     ensure_column(db, "users", "default_depot_id", "INTEGER REFERENCES depots(id) ON DELETE SET NULL")
+    ensure_column(db, "driver_messages", "sender_role", "TEXT")
     ensure_column(db, "users", "default_desk_profile_id", "INTEGER REFERENCES desk_profiles(id) ON DELETE SET NULL")
 
 
@@ -2325,6 +2326,7 @@ def depot_access_dashboard():
     body = """
     <section class="hero">
       <div><h1>Depot people</h1><p>Approve and manage drivers for your assigned depots.</p></div>
+      <a class="btn" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
     </section>
     {% set total_pending = managed_depots|sum(attribute='pending_count') %}
     {% if total_pending %}
@@ -2364,6 +2366,7 @@ def depot_access_dashboard():
                     <form method="post" action="{{ url_for('approve_driver_access', user_id=item.id) }}"><button class="btn" type="submit">Approve</button></form>
                     <form method="post" action="{{ url_for('reject_driver_access', user_id=item.id) }}"><button class="btn red" type="submit">Reject</button></form>
                   {% endif %}
+                  {% if item.active %}<a class="btn" href="{{ url_for('dispatch_messages', driver=item.id) }}">Message</a>{% endif %}
                   <button class="btn secondary" form="depot-user-save-{{ item.id }}" type="submit">Save details</button>
                   <details><summary class="btn amber" style="list-style:none;">Reset password</summary><form method="post" action="{{ url_for('depot_reset_driver_password', user_id=item.id) }}" class="inline" style="margin-top:8px;"><input name="password" type="password" minlength="6" placeholder="New password" required style="width:170px;"><button class="btn amber" type="submit">Apply</button></form></details>
                   <form method="post" action="{{ url_for('depot_toggle_driver', user_id=item.id) }}"><button class="btn ghost" type="submit">{{ 'Make inactive' if item.active else 'Make active' }}</button></form>
@@ -2997,7 +3000,7 @@ app.jinja_loader = ChoiceLoader(
     """,
                 "driver_past_message_items": """
       {% if past_messages %}
-        <h3 class="earlier-heading">Messages from Dispatch</h3>
+        <h3 class="earlier-heading">Messages</h3>
         <div class="driver-request-list">
           {% for message in past_messages %}
             <div class="driver-past-message">
@@ -3011,7 +3014,7 @@ app.jinja_loader = ChoiceLoader(
                 "driver_message_items": """
       {% for message in messages %}
         <section class="driver-message" role="alert">
-          <div class="dm-head">Message from Dispatch</div>
+          <div class="dm-head">{{ 'Message from your depot' if message.sender_role == 'depot' else 'Message from Dispatch' }}</div>
           <p class="dm-body">{{ message.body }}</p>
           <div class="dm-meta">{{ message.sender_name }} · {{ 'just now' if message.age == '0m' else message.age ~ ' ago' }}</div>
           <button class="btn full dm-ack" type="button" data-message-id="{{ message.id }}">Got it</button>
@@ -4692,16 +4695,32 @@ def complete_request(request_id):
 DRIVER_MESSAGE_MAX_LENGTH = 500
 
 
-def message_driver_options():
-    """Active drivers Dispatch can send a message to."""
+def message_depot_scope(user):
+    """Depot users can only message drivers based at their own depots (None = no limit)."""
+    if user["role"] == "depot":
+        return permitted_depot_ids(user)
+    return None
+
+
+def message_driver_options(user):
+    """Active drivers this person can send a message to."""
+    scope = message_depot_scope(user)
+    if scope is not None and not scope:
+        return []
+    where = ""
+    params = []
+    if scope is not None:
+        where = f" AND u.home_depot_id IN ({','.join('?' for _ in scope)})"
+        params = list(scope)
     return rows_to_dicts(query_all(
-        """
+        f"""
         SELECT u.id, u.display_name, u.driver_number, d.name AS depot_name
         FROM users u
         LEFT JOIN depots d ON d.id = u.home_depot_id
-        WHERE COALESCE(u.access_role, u.role) = 'driver' AND u.active = 1
+        WHERE COALESCE(u.access_role, u.role) = 'driver' AND u.active = 1{where}
         ORDER BY u.display_name, u.driver_number
-        """
+        """,
+        params,
     ))
 
 
@@ -4710,7 +4729,7 @@ def driver_past_messages(user_id):
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     items = rows_to_dicts(query_all(
         """
-        SELECT id, sender_name, body, created_at, acknowledged_at
+        SELECT id, sender_name, sender_role, body, created_at, acknowledged_at
         FROM driver_messages
         WHERE driver_user_id = ? AND acknowledged_at IS NOT NULL AND created_at >= ?
         ORDER BY id DESC
@@ -4727,7 +4746,7 @@ def driver_open_messages(user_id):
     """Messages from Dispatch the driver hasn't tapped "Got it" on yet."""
     items = rows_to_dicts(query_all(
         """
-        SELECT id, sender_name, body, created_at
+        SELECT id, sender_name, sender_role, body, created_at
         FROM driver_messages
         WHERE driver_user_id = ? AND acknowledged_at IS NULL
         ORDER BY id DESC
@@ -4740,12 +4759,16 @@ def driver_open_messages(user_id):
     return items
 
 
-def notify_driver_of_message(driver_user_id, message_id, body):
+def message_heading(sender_role):
+    return "Message from your depot" if sender_role == "depot" else "Message from Dispatch"
+
+
+def notify_driver_of_message(driver_user_id, message_id, body, sender_role=None):
     subscriptions = query_all("SELECT * FROM push_subscriptions WHERE user_id = ?", (driver_user_id,))
     send_push(
         subscriptions,
         {
-            "title": "Message from Dispatch",
+            "title": message_heading(sender_role),
             "body": body,
             "url": url_for("driver_home"),
             "tag": f"message-{message_id}",
@@ -4754,16 +4777,19 @@ def notify_driver_of_message(driver_user_id, message_id, body):
 
 
 @app.route("/dispatch/messages", methods=["GET", "POST"])
-@roles_required("dispatch", "admin")
+@roles_required("dispatch", "admin", "depot")
 def dispatch_messages():
     user = current_user()
+    scope = message_depot_scope(user)
     if request.method == "POST":
         return_to = safe_return_path(request.form.get("return_to")) or url_for("dispatch_messages")
         body = request.form.get("body", "").strip()
         driver = query_one(
-            "SELECT id, display_name FROM users WHERE id = ? AND COALESCE(access_role, role) = 'driver' AND active = 1",
+            "SELECT id, display_name, home_depot_id FROM users WHERE id = ? AND COALESCE(access_role, role) = 'driver' AND active = 1",
             (request.form.get("driver_user_id") or 0,),
         )
+        if driver and scope is not None and driver["home_depot_id"] not in scope:
+            driver = None
         request_id = request.form.get("request_id") or None
         if request_id and not query_one("SELECT id FROM driver_requests WHERE id = ?", (request_id,)):
             request_id = None
@@ -4776,25 +4802,31 @@ def dispatch_messages():
         else:
             message_id = execute(
                 """
-                INSERT INTO driver_messages (driver_user_id, sender_user_id, sender_name, body, request_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO driver_messages (driver_user_id, sender_user_id, sender_name, sender_role, body, request_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (driver["id"], user["id"], user["display_name"], body, request_id, now_iso()),
+                (driver["id"], user["id"], user["display_name"], user["role"], body, request_id, now_iso()),
             )
-            notify_driver_of_message(driver["id"], message_id, body)
+            notify_driver_of_message(driver["id"], message_id, body, user["role"])
             flash(f"Message sent to {driver['display_name']}. It stays on their screen until they tap Got it.")
         return redirect(return_to)
     cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    where = ""
+    params = [cutoff]
+    if scope is not None:
+        # Depot users see messages to their own depots' drivers, from anyone.
+        where = f" AND u.home_depot_id IN ({','.join('?' for _ in scope) or 'NULL'})"
+        params += list(scope)
     sent = rows_to_dicts(query_all(
-        """
+        f"""
         SELECT m.*, u.display_name AS driver_name, u.driver_number
         FROM driver_messages m
         LEFT JOIN users u ON u.id = m.driver_user_id
-        WHERE m.created_at >= ?
+        WHERE m.created_at >= ?{where}
         ORDER BY m.id DESC
         LIMIT 200
         """,
-        (cutoff,),
+        params,
     ))
     for item in sent:
         item["when"] = format_local_datetime(item["created_at"])
@@ -4805,7 +4837,7 @@ def dispatch_messages():
         <h1>Messages to drivers</h1>
         <p>A message stays at the top of the driver's screen until they tap <strong>Got it</strong>. Their phone also gets a notification if they've turned notifications on.</p>
       </div>
-      <a class="btn ghost" href="{{ url_for('dispatch_dashboard') }}">Back to board</a>
+      {% if user.role == 'depot' %}<a class="btn ghost" href="{{ url_for('depot_access_dashboard') }}">Back to depot people</a>{% else %}<a class="btn ghost" href="{{ url_for('dispatch_dashboard') }}">Back to board</a>{% endif %}
     </section>
     <div class="grid two">
       <section class="panel">
@@ -4869,7 +4901,8 @@ def dispatch_messages():
     return render_page(
         "Driver messages",
         body,
-        drivers=message_driver_options(),
+        drivers=message_driver_options(user),
+        user=user,
         sent=sent,
         chosen=chosen,
         max_length=DRIVER_MESSAGE_MAX_LENGTH,

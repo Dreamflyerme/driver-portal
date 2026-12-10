@@ -591,6 +591,67 @@ class DriverMessagesTest(PortalTestCase):
         self.assertIn('href="/dispatch/messages"', board)
 
 
+class DepotMessagesTest(PortalTestCase):
+    """Depot users can message drivers based at their own depots, and only those."""
+
+    def make_user(self, admin, username, role, depot_id=None):
+        data = {"username": username, "display_name": username.title(), "password": "temp123", "role": role}
+        admin.post("/admin/users/create", data=data)
+        user_id = portal.query_one("SELECT id FROM users WHERE username = ?", (username,))["id"]
+        portal.execute("UPDATE users SET must_change_password = 0 WHERE id = ?", (user_id,))
+        if role == "driver":
+            portal.execute("UPDATE users SET home_depot_id = ? WHERE id = ?", (depot_id, user_id))
+        return user_id
+
+    def test_depot_user_messages_own_drivers_only(self):
+        depots = {d["name"]: d["id"] for d in portal.query_all("SELECT id, name FROM depots")}
+        admin = portal.app.test_client()
+        admin.post("/login", data={"username": "admin", "password": "admin123"})
+        depot_user = self.make_user(admin, "kauri_office", "depot")
+        admin.post(f"/admin/users/{depot_user}/depots", data={"depot_id": [depots["Kauri"]]})
+        mine = self.make_user(admin, "7001", "driver", depots["Kauri"])
+        other = self.make_user(admin, "7002", "driver", depots["Darfield"])
+
+        office = portal.app.test_client()
+        office.post("/login", data={"username": "kauri_office", "password": "temp123"})
+        people = office.get("/depot-access").get_data(as_text=True)
+        self.assertIn('href="/dispatch/messages"', people)
+        self.assertIn(f'href="/dispatch/messages?driver={mine}"', people)
+
+        page = office.get("/dispatch/messages").get_data(as_text=True)
+        self.assertIn(f'<option value="{mine}"', page)
+        self.assertNotIn(f'<option value="{other}"', page)
+        self.assertIn("Back to depot people", page)
+
+        office.post("/dispatch/messages", data={"driver_user_id": other, "body": "Not yours"})
+        self.assertIsNone(portal.query_one("SELECT id FROM driver_messages"))
+        office.post("/dispatch/messages", data={"driver_user_id": mine, "body": "Truck service at 3pm"})
+        row = portal.query_one("SELECT driver_user_id, sender_name FROM driver_messages")
+        self.assertEqual((row["driver_user_id"], row["sender_name"]), (mine, "Kauri_Office"))
+        driver = portal.app.test_client()
+        driver.post("/login", data={"username": "7001", "password": "temp123"})
+        driver.post("/driver/profile", data={"driver_name": "Kim", "truck_number": "T9", "depot_id": depots["Kauri"]})
+        self.assertIn("Message from your depot", driver.get("/api/driver/requests").get_json()["messages_html"])
+
+        # Dispatch's message to the other depot's driver isn't listed for this depot user.
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        dispatch.post("/dispatch/messages", data={"driver_user_id": other, "body": "Darfield only"})
+        listing = office.get("/dispatch/messages").get_data(as_text=True)
+        self.assertIn("Truck service at 3pm", listing)
+        self.assertNotIn("Darfield only", listing)
+
+    def test_depot_user_without_depots_sees_nobody(self):
+        admin = portal.app.test_client()
+        admin.post("/login", data={"username": "admin", "password": "admin123"})
+        self.make_user(admin, "no_depots", "depot")
+        office = portal.app.test_client()
+        office.post("/login", data={"username": "no_depots", "password": "temp123"})
+        page = office.get("/dispatch/messages")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("<option value=", page.get_data(as_text=True).split('id="message-driver"')[1].split("</select>")[0])
+
+
 class DispatchBoardTidyTest(PortalTestCase):
     """The board stays compact: short toolbar, no routine banners, full text on hover."""
 

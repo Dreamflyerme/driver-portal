@@ -1,5 +1,10 @@
 # Change log
 
+## Depot users can message drivers
+
+- Depot users can message the drivers based at their own depots: **Message a driver** at the top of **Depot people**, or **Message** on a driver's record. The driver list and the "sent" list only show their own depots' drivers.
+- The driver sees **Message from your depot** (or **Message from Dispatch** when Dispatch sent it). Drivers still can't reply in the app.
+
 ## Drivers can see past messages
 
 - Messages from Dispatch no longer vanish after **Got it**. They move to the driver's folded **Earlier** section (renamed from "Earlier requests") under **Messages from Dispatch**, with when it was sent and when they tapped Got it. They clear after 24 hours, like requests.
