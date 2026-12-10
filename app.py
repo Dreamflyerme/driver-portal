@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import json
 import shutil
 import sqlite3
@@ -337,6 +338,11 @@ def pg_pool(url):
         if pool is None:
             if psycopg is None:
                 raise RuntimeError("DATABASE_URL is set but psycopg is not installed.")
+            if not url.startswith(("postgresql://", "postgres://")):
+                raise RuntimeError(
+                    "DATABASE_URL must start with postgresql:// - check it was pasted on its own, "
+                    "without psql, quotes or spaces around it."
+                )
             pool = ConnectionPool(
                 url,
                 min_size=1,
@@ -519,6 +525,39 @@ def init_db():
 
     seed_defaults()
     app.config["_DB_READY_FOR"] = database_identity()
+    if not app.config.get("TESTING"):
+        log_database_choice()
+
+
+def log_database_choice():
+    """Say in the server logs (e.g. Render > Logs) which database is in use."""
+    if using_postgres():
+        try:
+            from psycopg.conninfo import conninfo_to_dict
+
+            host = conninfo_to_dict(app.config["DATABASE_URL"]).get("host", "?")
+        except Exception:
+            host = "?"
+        message = f"QuickDispatch database: Postgres at {host}. Data is permanent."
+    else:
+        message = (
+            f"QuickDispatch database: SQLite file {app.config['DATABASE_PATH']}."
+        )
+        if os.environ.get("RENDER"):
+            message += (
+                " WARNING: this is TEMPORARY storage on Render. Changes are lost on every"
+                " restart or deploy. Set the DATABASE_URL environment variable."
+            )
+        near_misses = [
+            name for name in os.environ
+            if name.upper().replace("-", "_").strip() == "DATABASE_URL" and name != "DATABASE_URL"
+        ]
+        if near_misses:
+            message += (
+                f" Found {near_misses!r}, which is not spelled exactly DATABASE_URL"
+                " (capitals and underscore matter), so it was ignored."
+            )
+    print(message, file=sys.stderr, flush=True)
 
 
 # Copy order respects foreign keys: a row is copied after the rows it points to.
@@ -2276,7 +2315,7 @@ def driver_home():
           const multiline = field.type === "note";
           const numericAttrs = numericOnly ? ' inputmode="numeric" pattern="[0-9]*"' : '';
           area.innerHTML = multiline ? `<textarea id="active-answer" rows="4" placeholder="Type a short note">${escapeHtml(answers[field.name] || "")}</textarea>` : `<input id="active-answer" type="text"${numericAttrs} value="${escapeHtml(answers[field.name] || "")}" autocomplete="off">`;
-          if (numericOnly) document.getElementById("active-answer").addEventListener("input", (event) => { event.target.value = event.target.value.replace(/\D/g, ""); });
+          if (numericOnly) document.getElementById("active-answer").addEventListener("input", (event) => { event.target.value = event.target.value.replace(/\\D/g, ""); });
           flowActions.innerHTML = '<button class="btn full driver-next" type="button">Continue</button>';
           flowActions.querySelector("button").addEventListener("click", () => saveTyped(field));
           document.getElementById("active-answer").addEventListener("keydown", (event) => { if (event.key === "Enter" && !multiline) { event.preventDefault(); saveTyped(field); }});
