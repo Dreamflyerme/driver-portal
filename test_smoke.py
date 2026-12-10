@@ -234,6 +234,64 @@ class DriverPortalSmokeTest(PortalTestCase):
         self.assertIsNone(deleted)
 
 
+
+class PhoneAppTest(PortalTestCase):
+    """Installable app pieces, staying logged in, and shift expiry."""
+
+    def test_install_files_are_served(self):
+        manifest = self.client.get("/manifest.webmanifest")
+        self.assertEqual(manifest.status_code, 200)
+        self.assertEqual(manifest.mimetype, "application/manifest+json")
+        data = manifest.get_json()
+        self.assertEqual(data["display"], "standalone")
+        for icon in data["icons"]:
+            self.assertEqual(self.client.get(icon["src"]).status_code, 200, icon["src"])
+        worker = self.client.get("/sw.js")
+        self.assertEqual(worker.status_code, 200)
+        self.assertIn("javascript", worker.headers["Content-Type"])
+        self.assertIn(b"No connection", self.client.get("/offline").data)
+        login_page = self.client.get("/login").data
+        self.assertIn(b'rel="manifest"', login_page)
+        self.assertIn(b'rel="apple-touch-icon"', login_page)
+
+    def test_login_lasts_and_shift_expires(self):
+        login = self.client.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        self.assertIn("Expires=", login.headers.get("Set-Cookie", ""))  # survives closing the app
+        self.client.post("/driver/profile", data={"driver_name": "D", "truck_number": "T1", "depot_id": "1"})
+        self.assertEqual(self.client.get("/driver").status_code, 200)
+
+        with self.client.session_transaction() as sess:
+            profile = sess["shift_profile"]
+            profile["saved_at"] = "2000-01-01T00:00:00Z"  # a shift from long ago
+            sess["shift_profile"] = profile
+        response = self.client.get("/driver")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/driver/profile", response.headers["Location"])
+
+    def test_send_after_shift_expiry_redirects_instead_of_failing(self):
+        self.client.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        req_type = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
+        response = self.client.post(
+            "/driver/request",
+            data={"request_type_id": req_type["id"]},
+            headers={"X-Requested-With": "fetch"},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("/driver/profile", response.get_json()["redirect"])
+        self.assertIsNone(portal.query_one("SELECT id FROM driver_requests"))
+
+    def test_dispatch_board_has_phone_controls(self):
+        self.client.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        self.client.post("/driver/profile", data={"driver_name": "D", "truck_number": "T1", "depot_id": "1"})
+        req_type = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
+        self.client.post("/driver/request", data={"request_type_id": req_type["id"]}, headers={"X-Requested-With": "fetch"})
+        self.client.get("/logout")
+        self.client.post("/login", data={"username": "admin", "password": "admin123"})
+        board = self.client.get("/dispatch?view=full").data
+        self.assertIn(b'class="row-more"', board)
+        self.assertIn(b'id="queue-menu-note"', board)
+        self.assertIn(b'id="dispatch-filters"', board)
+
 class RestartPersistenceTest(PortalTestCase):
     """Data must survive an app restart now that the database is permanent."""
 

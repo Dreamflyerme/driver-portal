@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#2563eb">
+  <title>No connection | QuickDispatch</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #f7fafc;
+      color: #17202a;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      padding: 24px;
+      box-sizing: border-box;
+    }
+    .card {
+      max-width: 380px;
+      width: 100%;
+      background: #fff;
+      border: 1px solid #d9e2ec;
+      border-radius: 12px;
+      padding: 28px 22px;
+      text-align: center;
+      box-shadow: 0 18px 42px rgba(15, 23, 42, .08);
+    }
+    h1 { font-size: 26px; margin: 14px 0 8px; }
+    p { color: #64748b; margin: 0 0 20px; line-height: 1.45; }
+    button {
+      width: 100%;
+      min-height: 58px;
+      border: 0;
+      border-radius: 10px;
+      background: #2563eb;
+      color: #fff;
+      font: inherit;
+      font-size: 18px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <svg width="72" height="72" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="QuickDispatch">
+  <rect width="64" height="64" rx="14" fill="#2563eb"/>
+  <path d="M14 18h26a8 8 0 0 1 8 8v10a8 8 0 0 1-8 8H28l-10 8v-8h-4V18z" fill="#fff"/>
+  <path d="M33 22l-9 12h7l-3 9 10-13h-7l2-8z" fill="#2563eb"/>
+</svg>
+    <h1>No connection</h1>
+    <p>QuickDispatch can't reach the server. Nothing has been sent. Check your signal, then try again.</p>
+    <button type="button" onclick="location.reload()">Try again</button>
+  </main>
+</body>
+</html>

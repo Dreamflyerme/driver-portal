@@ -46,6 +46,14 @@ app.config["DATABASE_PATH"] = os.environ.get("DATABASE_PATH", default_database_p
 # everything in Postgres. When it is empty the app uses the SQLite file above.
 app.config["DATABASE_URL"] = os.environ.get("DATABASE_URL", "").strip()
 app.config["PORTAL_TIMEZONE"] = os.environ.get("PORTAL_TIMEZONE", "Pacific/Auckland")
+# Phone app logins: stay signed in for LOGIN_DAYS so drivers are not asked to log
+# in every time they open the home-screen app. Disabling an account still signs
+# that person out on their next tap.
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=int(os.environ.get("LOGIN_DAYS", "30")))
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = bool(os.environ.get("RENDER"))  # HTTPS-only cookie on Render
+# Shift details (truck, depot) are confirmed again once they are this old.
+app.config["SHIFT_HOURS"] = float(os.environ.get("SHIFT_HOURS", "14"))
 
 
 LEGACY_REQUEST_LABELS = [
@@ -801,13 +809,27 @@ def current_user():
     )
 
 
+def wants_json():
+    """True for the driver page's background fetch() calls."""
+    return request.headers.get("X-Requested-With") == "fetch"
+
+
+def redirect_or_json(url, message, show_on_page=True):
+    """fetch() calls get JSON telling the page where to go; normal pages get a redirect."""
+    if wants_json():
+        return jsonify(ok=False, error=message, redirect=url), 409
+    if message and show_on_page:
+        flash(message)
+    return redirect(url)
+
+
 def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
         user = current_user()
         if not user or not user["active"]:
             session.clear()
-            return redirect(url_for("login"))
+            return redirect_or_json(url_for("login"), "Please log in again.")
         if user["must_change_password"] and request.endpoint not in {"change_password", "logout", "static"}:
             return redirect(url_for("change_password", required=1))
         return view(*args, **kwargs)
@@ -1138,6 +1160,14 @@ BASE_TEMPLATE = """
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }} | QuickDispatch</title>
   <link rel="icon" href="{{ url_for('static', filename='quickdispatch-icon.svg') }}" type="image/svg+xml">
+  <link rel="icon" href="{{ url_for('static', filename='icons/favicon-32.png') }}" sizes="32x32" type="image/png">
+  <link rel="manifest" href="{{ url_for('web_manifest') }}">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
+  <meta name="theme-color" content="#2563eb">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="QuickDispatch">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <style>
     :root {
       --ink: #17202a;
@@ -1615,6 +1645,63 @@ BASE_TEMPLATE = """
       .driver-send-panel { padding:14px; }
       .admin-preview { position:static; }
     }
+  .install-banner{display:flex;align-items:center;gap:12px;background:#fff;border:1px solid #bfdbfe;border-radius:10px;padding:12px 14px;margin-bottom:14px;box-shadow:var(--shadow)}
+  .install-banner img{width:40px;height:40px;border-radius:9px;flex:none}
+  .install-banner .install-text{flex:1;min-width:0;font-size:14px;line-height:1.4}
+  .install-banner .install-text strong{display:block;font-size:15px}
+  .install-banner .install-close{background:none;border:0;font-size:22px;line-height:1;color:var(--muted);cursor:pointer;padding:4px 6px}
+  .share-icon{display:inline-block;vertical-align:-3px;width:16px;height:16px}
+  .pill-text{display:none}
+  .row-more{border:1px solid var(--line);background:#fff;border-radius:999px;width:26px;height:22px;line-height:18px;padding:0;font-size:16px;font-weight:900;cursor:pointer;color:var(--ink)}
+  .filter-panel > summary{list-style:none;display:none}
+  .filter-panel > summary::-webkit-details-marker{display:none}
+  .m-label{display:none}
+  @media (max-width: 820px) {
+    /* Dispatch board: one card per request instead of a wide table. */
+    .dispatch-table{min-width:0;box-shadow:none;background:transparent;border-radius:0}
+    .dispatch-table thead{display:none}
+    .dispatch-table tbody{display:grid;gap:10px}
+    .dispatch-table tr.dispatch-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;border:1px solid rgba(15,23,42,.12);border-radius:12px;padding:12px;box-shadow:0 4px 14px rgba(15,23,42,.06)}
+    .dispatch-table tr.dispatch-row td{display:block;border:0;padding:0;font-size:14px}
+    .dispatch-table tr.dispatch-row:hover{outline:none}
+    .dispatch-table .c-request{order:1;flex:1 1 60%;font-size:18px}
+    .dispatch-table .c-status{order:2;margin-left:auto}
+    .dispatch-table .c-driver{order:3;font-weight:800}
+    .dispatch-table .c-truck{order:4;color:#334155}
+    .dispatch-table .c-depot{order:5;color:#334155}
+    .dispatch-table .c-age{order:6;color:#334155}
+    .dispatch-table .c-truck::before,.dispatch-table .c-depot::before,.dispatch-table .c-age::before{content:"·";margin-right:8px;color:var(--muted)}
+    .dispatch-table .c-queue{order:7}
+    .dispatch-table .c-time{display:none!important}
+    .dispatch-table .c-supply,.dispatch-table .c-details,.dispatch-table .c-notes{order:6;flex:1 1 100%}
+    .dispatch-table .m-empty{display:none!important}
+    .dispatch-table .c-select{order:0;flex:0 0 auto}
+    .dispatch-table .c-action{order:9;flex:1 1 100%;margin-top:8px}
+    .m-label{display:inline;color:var(--muted);font-weight:600}
+    .m-status{display:inline-block;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:900;text-transform:uppercase;background:#fff}
+    .action-pills{display:flex;gap:8px;width:100%}
+    .action-pills form{flex:1}
+    .action-pill{width:100%;height:46px;border-radius:10px;font-size:15px;line-height:46px}
+    .pill-text{display:inline}
+    .row-more{width:52px;height:46px;border-radius:10px;font-size:22px;flex:none}
+    .dispatch-table tr:not(.dispatch-row){display:block;border:0}
+    /* The top menu scrolls away instead of covering the screen. */
+    .topbar{position:static}
+    .nav a,.nav .chip{padding:6px 9px;font-size:13px}
+    /* Filters fold away behind a button. */
+    .filter-panel > summary{display:inline-flex;margin-top:10px}
+    .filter-panel[open] > summary{margin-bottom:10px}
+    .dispatch-tools form.inline > select,.dispatch-tools form.inline > input{width:100%!important}
+    .dispatch-tools > .inline{display:block}
+    /* Menus become a sheet along the bottom of the screen. */
+    .context-menu{left:8px!important;right:8px;top:auto!important;bottom:8px;width:auto;padding:16px;border-radius:14px}
+    /* Admin lists: name on the left, status on the right. */
+    .compact-record > summary{grid-template-columns:minmax(0,1fr) auto;gap:2px 8px}
+    .compact-record > summary > :nth-child(2){grid-column:1;grid-row:2;font-size:12px;color:var(--muted);font-weight:600}
+    .compact-record > summary > :nth-child(3){grid-column:2;grid-row:1 / span 2;align-self:center}
+    .compact-record > summary::after{display:none}
+    .admin-list-head{display:none}
+  }
   .brand{display:flex;align-items:center}.dispatch-tools form.inline{gap:8px}.compact-record[style*="display: none"]{display:none!important}
 </style>
 </head>
@@ -1639,8 +1726,56 @@ BASE_TEMPLATE = """
     {% for message in get_flashed_messages() %}
       <div class="flash">{{ message }}</div>
     {% endfor %}
+    <div class="install-banner" id="install-banner" hidden>
+      <img src="{{ url_for('static', filename='icons/icon-192.png') }}" alt="">
+      <div class="install-text" id="install-text">
+        <strong>Install QuickDispatch</strong>
+        Add it to your home screen to open it like an app.
+      </div>
+      <button class="btn compact" type="button" id="install-button" hidden>Install</button>
+      <button class="install-close" type="button" id="install-close" aria-label="Hide install tip">&times;</button>
+    </div>
     {{ body|safe }}
   </main>
+<script>
+(function(){
+  // Phone app support: register the service worker and offer "Add to Home Screen".
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('{{ url_for("service_worker") }}').catch(() => {}));
+  }
+  const banner = document.getElementById('install-banner');
+  if (!banner) return;
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const dismissedAt = Number(localStorage.getItem('qd-install-dismissed') || 0);
+  const recentlyDismissed = Date.now() - dismissedAt < 30 * 24 * 3600 * 1000;
+  if (standalone || recentlyDismissed) return;
+  const hide = () => { banner.hidden = true; };
+  document.getElementById('install-close').addEventListener('click', () => {
+    localStorage.setItem('qd-install-dismissed', String(Date.now())); hide();
+  });
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) {
+    document.getElementById('install-text').innerHTML = '<strong>Install QuickDispatch</strong>Tap <svg class="share-icon" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Share"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg> Share, then <b>Add to Home Screen</b>.';
+    banner.hidden = false;
+    return;
+  }
+  // Android Chrome / Edge / desktop Chrome: show our own Install button.
+  let deferredPrompt = null;
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredPrompt = event;
+    document.getElementById('install-button').hidden = false;
+    banner.hidden = false;
+  });
+  document.getElementById('install-button').addEventListener('click', async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    await deferredPrompt.userChoice;
+    deferredPrompt = null; hide();
+  });
+  window.addEventListener('appinstalled', hide);
+})();
+</script>
 <script>
 (function(){
   const key='portal-scroll:'+location.pathname;
@@ -1676,6 +1811,44 @@ def render_page(title, body, **context):
     )
 
 
+@app.route("/manifest.webmanifest")
+def web_manifest():
+    """Tells phones how to install QuickDispatch as a home-screen app."""
+    manifest = {
+        "name": "QuickDispatch",
+        "short_name": "QuickDispatch",
+        "description": "Quick messages between drivers and dispatch.",
+        "id": "/",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#f7fafc",
+        "theme_color": "#2563eb",
+        "icons": [
+            {"src": url_for("static", filename="icons/icon-192.png"), "sizes": "192x192", "type": "image/png", "purpose": "any"},
+            {"src": url_for("static", filename="icons/icon-512.png"), "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            {"src": url_for("static", filename="icons/icon-maskable-512.png"), "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ],
+    }
+    response = jsonify(manifest)
+    response.mimetype = "application/manifest+json"
+    return response
+
+
+@app.route("/sw.js")
+def service_worker():
+    # Served from the site root so it can look after every page of the app.
+    response = app.send_static_file("sw.js")
+    response.headers["Content-Type"] = "application/javascript"
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.route("/offline")
+def offline_page():
+    return app.send_static_file("offline.html")
+
+
 @app.route("/")
 def index():
     user = current_user()
@@ -1709,6 +1882,7 @@ def login():
             flash("Incorrect password.")
         else:
             session.clear()
+            session.permanent = True
             session["user_id"] = user["id"]
             if user["role"] == "driver":
                 session.pop("shift_profile", None)
@@ -2086,6 +2260,7 @@ def driver_profile():
                 "depot_id": depot["id"],
                 "depot_name": depot["name"],
                 "dispatcher_group_name": depot["group_name"],
+                "saved_at": now_iso(),
             }
             if request.form.get("remember_defaults"):
                 execute("UPDATE users SET display_name=?, default_truck_number=?, default_depot_id=? WHERE id=?", (driver_name, truck_number, depot["id"], current_user()["id"]))
@@ -2133,9 +2308,23 @@ def driver_profile():
     return render_page("Shift Details", body, depots=depots, profile=profile, user=current_user())
 
 
+def shift_profile_expired(profile):
+    saved_at = parse_iso(profile.get("saved_at"))
+    if not saved_at:
+        return True
+    if saved_at.tzinfo is None:
+        saved_at = saved_at.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - saved_at
+    return age > timedelta(hours=app.config["SHIFT_HOURS"])
+
+
 def require_shift_profile():
-    if not session.get("shift_profile"):
-        return redirect(url_for("driver_profile"))
+    profile = session.get("shift_profile")
+    if not profile:
+        return redirect_or_json(url_for("driver_profile"), "Please confirm your truck and depot.", show_on_page=False)
+    if shift_profile_expired(profile):
+        session.pop("shift_profile", None)
+        return redirect_or_json(url_for("driver_profile"), "New shift - please confirm your truck and depot.")
     return None
 
 
@@ -2348,9 +2537,10 @@ def driver_home():
             redirect: "error"
           });
           const contentType = response.headers.get("content-type") || "";
-          if (!response.ok || !contentType.includes("application/json")) throw new Error("send failed");
+          if (!contentType.includes("application/json")) throw new Error("send failed");
           const result = await response.json();
-          if (!result.ok) throw new Error(result.error || "send failed");
+          if (result.redirect) { window.location.href = result.redirect; return; }
+          if (!response.ok || !result.ok) throw new Error(result.error || "send failed");
           flowPanel.hidden = true; sendState.hidden = false;
           let seconds = 5;
           sendState.innerHTML = `<div class="success-mark">✓</div><h2>Sent to Dispatch</h2><p>${escapeHtml(selectedType.label)}</p><button class="btn full" type="button" id="send-another">Main Menu (${seconds})</button>`;
@@ -2695,21 +2885,21 @@ def dispatch_dashboard():
           <tbody>
             {% for item in rows %}
               <tr class="dispatch-row {{ item.row_class }}" data-request-id="{{ item.id }}" data-request-status="{{ item.status }}" data-request-title="#{{ item.id }} - {{ item.request_type_label }}">
-                <td><strong>{{ item.age }}</strong></td>
-                <td class="select-cell">
+                <td class="c-age"><strong>{{ item.age }}</strong></td>
+                <td class="select-cell c-select">
                   {% if item.status == 'done' %}
                     <input form="bulk-delete-done-form" class="done-select" type="checkbox" name="request_id" value="{{ item.id }}" aria-label="Select done request {{ item.id }}">
                   {% endif %}
                 </td>
-                <td>{{ item.created_at.replace('T', ' ').replace('Z', '') }}</td>
-                <td><span class="queue-pill">{{ item.dispatcher_group_name or 'Unassigned' }}</span></td>
-                <td>{{ item.depot_name }}</td>
-                <td>{{ item.truck_number }}</td>
-                <td>{{ item.driver_name }}</td>
-                <td><strong>{{ item.supply_number or '-' }}</strong></td>
-                <td><strong>{{ item.request_type_label }}</strong></td>
-                <td>{{ item.details_summary or '-' }}</td>
-                <td>
+                <td class="c-time">{{ item.created_at.replace('T', ' ').replace('Z', '') }}</td>
+                <td class="c-queue"><span class="queue-pill">{{ item.dispatcher_group_name or 'Unassigned' }}</span></td>
+                <td class="c-depot">{{ item.depot_name }}</td>
+                <td class="c-truck"><span class="m-label">Truck </span>{{ item.truck_number }}</td>
+                <td class="c-driver">{{ item.driver_name }}</td>
+                <td class="c-supply{% if not item.supply_number %} m-empty{% endif %}"><span class="m-label">Supply </span><strong>{{ item.supply_number or '-' }}</strong></td>
+                <td class="c-request"><strong>{{ item.request_type_label }}</strong></td>
+                <td class="c-details{% if not item.details_summary %} m-empty{% endif %}">{{ item.details_summary or '-' }}</td>
+                <td class="c-notes">
                   {% set comments = comments_by_request.get(item.id, []) %}
                   {% if item.note %}
                     <div><strong>Driver:</strong> {{ item.note }}</div>
@@ -2721,18 +2911,19 @@ def dispatch_dashboard():
                     <span class="small">No notes</span>
                   {% endif %}
                 </td>
-                <td><strong>{{ item.status|title }}</strong></td>
-                <td>
+                <td class="c-status"><span class="m-status {{ item.status }}">{{ item.status|title }}</span></td>
+                <td class="c-action">
                   <div class="action-pills">
                     <form method="post" action="{{ url_for('reset_request', request_id=item.id) }}">
-                      <button class="action-pill n" title="Restore to new" {% if item.status == 'new' %}disabled{% endif %}>N</button>
+                      <button class="action-pill n" title="Restore to new" {% if item.status == 'new' %}disabled{% endif %}>N<span class="pill-text">ew</span></button>
                     </form>
                     <form method="post" action="{{ url_for('acknowledge_request', request_id=item.id) }}">
-                      <button class="action-pill a" title="Acknowledge driver" {% if not item.can_acknowledge %}disabled{% endif %}>A</button>
+                      <button class="action-pill a" title="Acknowledge driver" {% if not item.can_acknowledge %}disabled{% endif %}>A<span class="pill-text">cknowledge</span></button>
                     </form>
                     <form method="post" action="{{ url_for('complete_request', request_id=item.id) }}">
-                      <button class="action-pill d" title="Complete or clear" {% if not item.can_complete %}disabled{% endif %}>D</button>
+                      <button class="action-pill d" title="Complete or clear" {% if not item.can_complete %}disabled{% endif %}>D<span class="pill-text">one</span></button>
                     </form>
+                    <button class="row-more" type="button" title="Note, move or delete" aria-label="More actions for request {{ item.id }}">&#8943;</button>
                   </div>
                 </td>
               </tr>
@@ -2753,6 +2944,8 @@ def dispatch_dashboard():
           <p class="small" style="margin-top: 8px;">Active only hides Done items. Full list shows New, Acknowledged, and Done for the selected desk/queues.</p>
           <span class="live-indicator" id="dispatch-live-status">Live refresh on</span>
         </div>
+        <details class="filter-panel" id="dispatch-filters" open>
+        <summary class="btn ghost filter-toggle">Filters{% if filters.status or filters.depot_id or filters.search %} (on){% endif %}</summary>
         <form class="inline" method="get">
           <input type="hidden" name="view" value="{{ view_mode }}">
           <select id="desk-profile-select" name="profile_id" style="width: 220px;">
@@ -2785,6 +2978,7 @@ def dispatch_dashboard():
           <button class="btn" type="submit">Filter</button>
           <a class="btn ghost" href="{{ url_for('dispatch_dashboard', view=view_mode) }}">Clear</a>
         </form>
+        </details>
       </div>
       <div class="inline" style="margin-top: 10px;">
         <button id="multi-select-toggle" class="btn ghost" type="button">Select completed requests</button>
@@ -2812,6 +3006,7 @@ def dispatch_dashboard():
       {{ request_table(visible_requests) }}
     </section>
     <div class="context-menu" id="queue-menu">
+      <button id="queue-menu-note" class="btn ghost full" type="button" style="margin-bottom: 10px;">Add dispatcher note</button>
       <form id="queue-menu-form" method="post">
         <h3 style="margin-bottom: 10px;">Reassign queue</h3>
         <div class="field">
@@ -2844,6 +3039,8 @@ def dispatch_dashboard():
       </div>
     </div>
     <script>
+      // On a phone, start with the filters folded away so the requests come first.
+      if (window.matchMedia("(max-width: 820px)").matches) document.getElementById("dispatch-filters").open = false;
       let dispatchRefreshBusy = false;
       const queueMenu = document.getElementById("queue-menu");
       const queueMenuForm = document.getElementById("queue-menu-form");
@@ -2896,10 +3093,9 @@ def dispatch_dashboard():
       function closeNoteModal() {
         noteModal.style.display = "none";
       }
-      document.addEventListener("contextmenu", (event) => {
-        const row = event.target.closest(".dispatch-row");
-        if (!row) return;
-        event.preventDefault();
+      let queueMenuRow = null;
+      function openQueueMenu(row, event) {
+        queueMenuRow = row;
         queueMenuForm.action = `/dispatch/request/${row.dataset.requestId}/reassign`;
         queueMenuDeleteForm.action = `/dispatch/request/${row.dataset.requestId}/delete`;
         const canDelete = row.dataset.requestStatus === "done";
@@ -2910,6 +3106,22 @@ def dispatch_dashboard():
         const maxTop = window.innerHeight - queueMenu.offsetHeight - 12;
         queueMenu.style.left = Math.max(8, Math.min(event.clientX, maxLeft)) + "px";
         queueMenu.style.top = Math.max(8, Math.min(event.clientY, maxTop)) + "px";
+      }
+      document.addEventListener("contextmenu", (event) => {
+        const row = event.target.closest(".dispatch-row");
+        if (!row) return;
+        event.preventDefault();
+        openQueueMenu(row, event);
+      });
+      // Phones have no right-click or double-click, so each request has a "..." button.
+      document.addEventListener("click", (event) => {
+        const more = event.target.closest(".row-more");
+        if (!more) return;
+        event.stopPropagation();
+        openQueueMenu(more.closest(".dispatch-row"), event);
+      }, true);
+      document.getElementById("queue-menu-note").addEventListener("click", () => {
+        if (queueMenuRow) openNoteModal(queueMenuRow);
       });
       document.addEventListener("dblclick", (event) => {
         if (event.target.closest("button, a, input, select, textarea, form")) return;

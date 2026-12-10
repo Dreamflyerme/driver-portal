@@ -1,11 +1,22 @@
 # Change log
 
+## Phone app (installable web app)
+
+- QuickDispatch can be installed to the home screen on iPhone and Android and opens full screen with its own icon.
+- Added an install tip: an Install button on Android, and Share > Add to Home Screen instructions on iPhone.
+- Added a "No connection" screen when there is no signal. Pages and requests are never served from an old copy.
+- Logins now last 30 days (`LOGIN_DAYS`), so the app doesn't ask for a password every time it is opened. Drivers confirm truck and depot again after 14 hours (`SHIFT_HOURS`).
+- If a shift or login expires while the driver page is open, pressing a button now goes to the right screen instead of showing "Could not send".
+- Dispatch board on phones: one card per request, large New / Acknowledge / Done buttons, filters folded away, and a "..." button for note, move and delete (also on PC).
+- Admin lists fit phone screens; the top menu no longer stays pinned on phones.
+
 ## Permanent data with Postgres
 
 - Added Postgres support. Set `DATABASE_URL` to store data permanently; without it the app uses SQLite as before.
 - A new, empty Postgres database is filled from the committed starter database on first start.
 - Demo accounts are no longer re-created on every restart, and default driver buttons and desk profiles no longer overwrite admin edits on restart.
 - Tests can run against Postgres via `TEST_DATABASE_URL`, and cover restart behaviour.
+- The server log now says at startup which database is in use, warns when Render is using temporary storage or `DATABASE_URL` is misspelled, and explains a badly pasted `DATABASE_URL`.
 
 ## QuickDispatch rename
 

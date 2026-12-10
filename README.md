@@ -34,6 +34,15 @@ On first run the app creates an admin account and demo driver/dispatch accounts.
 - Split has been cleared
 - Free Text
 
+## Installing on a phone
+
+QuickDispatch is an installable web app. There is no app store download.
+
+- **iPhone:** open the site in Safari, tap the Share button, then **Add to Home Screen**.
+- **Android:** open the site in Chrome and tap **Install** on the banner, or use the menu > **Install app**.
+
+It then opens from its home-screen icon like a normal app. Logins last 30 days (`LOGIN_DAYS` setting). Drivers confirm their truck and depot again after 14 hours (`SHIFT_HOURS` setting).
+
 ## Data
 
 The app can store its data in two places:
@@ -81,7 +90,7 @@ Upload these files and folders:
 - `.gitignore`
 - `test_smoke.py`
 - `data/driver_portal.sqlite3`
-- `static/` (the app icon)
+- `static/` (icons, offline page and service worker)
 
 Do not upload:
 
