@@ -15,6 +15,8 @@ A plain-English guide for the owner. Everything here is on free plans.
 
 - Render gives 750 free hours a month. One always-awake app uses about 744, so **don't create a second free Render service** on the same account.
 - Neon sleeps when nobody is using the app, which keeps it inside its free allowance. The first request after a quiet spell can take an extra second while it wakes. That's normal.
+- **Neon's free compute is the one to watch.** The free plan includes 100 compute-hours a month, and Neon only sleeps after 5 minutes with no activity. An open dispatch board or driver screen checks in every few seconds, so the database stays awake while anyone has the app open. At the smallest size that's roughly 400 awake-hours a month: fine for daytime use, but tight if boards or driver screens are open around the clock. Check **console.neon.tech → Billing / Usage** once a week at first.
+- **Render's outbound data** counts what the app sends to browsers. Pages are compressed, and the dispatch board only downloads again when something has changed (an unchanged check is a few bytes), so this should stay small. Check **dashboard.render.com → Billing → Usage**. Without a card on file, Render suspends the app for the rest of the month if a free allowance runs out.
 
 ## Secret settings (Render → Environment → Environment Variables)
 

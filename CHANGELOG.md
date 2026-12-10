@@ -1,5 +1,12 @@
 # Change log
 
+## Who's online, and less data
+
+- Drivers see a small **Dispatch online** chip under their name when a dispatcher has the board open showing their region (or all regions), has PC notifications on for it, or is on duty on a phone for it. Otherwise it says **No dispatcher online - phone if urgent**. It updates every few seconds.
+- On the dispatch board, each driver's name has a dot: **green** = app open now, **blue** = app closed but gets notifications, **grey** = can't be reached in the app (phone them). Hover for the meaning. The **Message a driver** list shows the same.
+- Check-ins are written to the database at most every 30-60 seconds per person. New `dispatch_presence` table and `users.last_seen_at` column, created automatically.
+- The dispatch board now checks every 3 seconds instead of every second, and gets "no change" (a few bytes) instead of the whole page when nothing has changed.
+
 ## Depot users can message drivers
 
 - Depot users can message the drivers based at their own depots: **Message a driver** at the top of **Depot people**, or **Message** on a driver's record. The driver list and the "sent" list only show their own depots' drivers.

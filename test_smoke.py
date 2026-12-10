@@ -652,6 +652,74 @@ class DepotMessagesTest(PortalTestCase):
         self.assertNotIn("<option value=", page.get_data(as_text=True).split('id="message-driver"')[1].split("</select>")[0])
 
 
+class PresenceTest(PortalTestCase):
+    """Drivers see if Dispatch is there for their region; Dispatch sees if a driver can be reached."""
+
+    def setUp(self):
+        super().setUp()
+        self.depots = {d["name"]: d["id"] for d in portal.query_all("SELECT id, name FROM depots")}
+        self.groups = {g["name"]: g["id"] for g in portal.group_options()}
+        self.driver = portal.app.test_client()
+        self.driver.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        self.driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depots["Clandeboye"]})
+        self.dispatch = portal.app.test_client()
+        self.dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+
+    def online(self):
+        return self.driver.get("/api/driver/requests").get_json()["dispatch_online"]
+
+    def test_driver_sees_dispatch_for_their_region(self):
+        self.assertFalse(self.online())
+        self.assertIn("No dispatcher online", self.driver.get("/driver").get_data(as_text=True))
+        self.dispatch.get(f"/dispatch?group_id={self.groups['Darfield']}")
+        self.assertFalse(self.online())
+        self.dispatch.get(f"/dispatch?group_id={self.groups['Clandeboye']}&group_id={self.groups['Darfield']}")
+        self.assertTrue(self.online())
+        self.assertIn("Dispatch online", self.driver.get("/driver").get_data(as_text=True))
+        portal.execute("UPDATE dispatch_presence SET last_seen_at = '2020-01-01T00:00:00Z'")
+        self.assertFalse(self.online())
+
+    def test_pc_notifications_count_as_watching(self):
+        self.dispatch.get("/dispatch/alerts", query_string=[("group_id", self.groups["Clandeboye"])])
+        self.assertTrue(self.online())
+
+    def test_dispatch_sees_if_driver_can_be_reached(self):
+        rt = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
+        self.driver.post("/driver/request", data={"request_type_id": rt["id"]}, headers={"X-Requested-With": "fetch"})
+        portal.execute("UPDATE users SET last_seen_at = NULL")
+        board = self.dispatch.get("/dispatch").get_data(as_text=True)
+        self.assertIn('class="reach-dot off"', board)
+        self.driver.post("/push/subscribe", json={"subscription": {"endpoint": "https://push.example/d", "keys": {"p256dh": "p", "auth": "a"}}, "device_kind": "phone"})
+        self.assertIn('class="reach-dot push"', self.dispatch.get("/dispatch").get_data(as_text=True))
+        self.driver.get("/api/driver/requests")
+        board = self.dispatch.get("/dispatch").get_data(as_text=True)
+        self.assertIn('class="reach-dot app"', board)
+        self.assertIn("App open now", board)
+        self.assertIn("app open", self.dispatch.get("/dispatch/messages").get_data(as_text=True))
+
+
+class BoardRefreshDataTest(PortalTestCase):
+    def test_unchanged_board_sends_almost_nothing(self):
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        headers = {"X-Requested-With": "dispatch-refresh"}
+        first = dispatch.get("/dispatch", headers=headers)
+        etag = first.headers["ETag"]
+        again = dispatch.get("/dispatch", headers={**headers, "If-None-Match": etag})
+        self.assertEqual(again.status_code, 304)
+        self.assertEqual(again.data, b"")
+        driver = portal.app.test_client()
+        driver.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        depot = portal.query_one("SELECT id FROM depots ORDER BY id")["id"]
+        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": depot})
+        rt = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
+        driver.post("/driver/request", data={"request_type_id": rt["id"]}, headers={"X-Requested-With": "fetch"})
+        changed = dispatch.get("/dispatch", headers={**headers, "If-None-Match": etag})
+        self.assertEqual(changed.status_code, 200)
+        self.assertIn(b"Call Me Back", changed.data)
+        self.assertEqual(dispatch.get("/dispatch").status_code, 200)
+
+
 class DispatchBoardTidyTest(PortalTestCase):
     """The board stays compact: short toolbar, no routine banners, full text on hover."""
 

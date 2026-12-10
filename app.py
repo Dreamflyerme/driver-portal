@@ -4,7 +4,9 @@ import sys
 import json
 import shutil
 import sqlite3
+import hashlib
 import threading
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -449,6 +451,7 @@ def migrate_db(db):
     ensure_column(db, "users", "default_truck_number", "TEXT")
     ensure_column(db, "users", "default_depot_id", "INTEGER REFERENCES depots(id) ON DELETE SET NULL")
     ensure_column(db, "driver_messages", "sender_role", "TEXT")
+    ensure_column(db, "users", "last_seen_at", "TEXT")
     ensure_column(db, "users", "default_desk_profile_id", "INTEGER REFERENCES desk_profiles(id) ON DELETE SET NULL")
 
 
@@ -557,6 +560,14 @@ def init_db():
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 depot_id INTEGER NOT NULL REFERENCES depots(id) ON DELETE CASCADE,
                 PRIMARY KEY (user_id, depot_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS dispatch_presence (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                source TEXT NOT NULL,
+                group_ids TEXT,
+                last_seen_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, source)
             );
 
             CREATE TABLE IF NOT EXISTS driver_messages (
@@ -1936,6 +1947,13 @@ BASE_TEMPLATE = """
     .filter-panel > summary.filter-toggle{display:flex!important;width:100%;max-width:100%;box-sizing:border-box}
     .filter-drop{position:static;width:auto;box-shadow:none;margin-top:8px}
   }
+  .presence-chip{display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:13px;font-weight:800;border-radius:999px;padding:3px 10px}
+  .presence-chip::before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
+  .presence-chip.on{background:#dcfce7;color:#166534}
+  .presence-chip.off{background:#f1f5f9;color:#64748b}
+  .reach-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:middle;background:#cbd5e1;cursor:help}
+  .reach-dot.app{background:#16a34a;box-shadow:0 0 0 2px #bbf7d0}
+  .reach-dot.push{background:#2563eb}
   .count-dot{display:inline-flex;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#dc2626;color:#fff;font-size:12px;font-weight:900;align-items:center;justify-content:center;margin-left:4px}
   .feedback-kinds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
   .feedback-kinds label{display:flex;align-items:center;gap:8px;border:1px solid var(--line,#cbd5e1);border-radius:12px;padding:12px;font-weight:700;cursor:pointer}
@@ -2661,6 +2679,7 @@ def driver_home():
     if redirect_response:
         return redirect_response
     user_id = current_user()["id"]
+    record_driver_seen(user_id)
     requests = driver_request_rows(user_id)
     body = """
     <div id="driver-messages">{% include 'driver_message_items' %}</div>
@@ -2668,6 +2687,7 @@ def driver_home():
       <div>
         <h1>Send Dispatch a note</h1>
         <p>{{ profile.driver_name }} · Truck {{ profile.truck_number }} · {{ profile.depot_name }}</p>
+        <span id="dispatch-presence" class="presence-chip {{ 'on' if dispatch_online else 'off' }}">{{ 'Dispatch online' if dispatch_online else 'No dispatcher online - phone if urgent' }}</span>
       </div>
       <div class="inline"><button id="driver-main-menu" class="btn ghost" type="button">Main Menu</button><a class="btn ghost" href="{{ url_for('driver_profile') }}">Shift details</a></div>
     </section>
@@ -2769,6 +2789,9 @@ def driver_home():
           swapList("driver-earlier-list", data.earlier_html);
           swapList("driver-past-messages", data.past_messages_html);
           document.getElementById("driver-open-panel").hidden = data.open_count === 0;
+          const presence = document.getElementById("dispatch-presence");
+          presence.className = "presence-chip " + (data.dispatch_online ? "on" : "off");
+          presence.textContent = data.dispatch_online ? "Dispatch online" : "No dispatcher online - phone if urgent";
           document.getElementById("driver-earlier-count").textContent = `(${data.earlier_count + data.past_message_count})`;
         } catch (_) {}
       }
@@ -2961,6 +2984,7 @@ def driver_home():
         earlier_items=[item for item in requests if not item["on_top"]],
         messages=driver_open_messages(user_id),
         past_messages=driver_past_messages(user_id),
+        dispatch_online=dispatch_online_for_depot(session["shift_profile"].get("depot_id")),
         done_minutes=DRIVER_DONE_VISIBLE_MINUTES,
         open_hours=DRIVER_OPEN_VISIBLE_HOURS,
     )
@@ -3185,6 +3209,7 @@ def hide_driver_request(request_id):
 @roles_required("driver")
 def driver_requests_api():
     user_id = current_user()["id"]
+    record_driver_seen(user_id)
     requests = driver_request_rows(user_id)
     top = [item for item in requests if item["on_top"]]
     earlier = [item for item in requests if not item["on_top"]]
@@ -3199,6 +3224,7 @@ def driver_requests_api():
         "earlier_count": len(earlier),
         "past_messages_html": render_template_string("{% include 'driver_past_message_items' %}", past_messages=past_messages),
         "past_message_count": len(past_messages),
+        "dispatch_online": dispatch_online_for_depot((session.get("shift_profile") or {}).get("depot_id")),
     })
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -3363,6 +3389,7 @@ def dispatch_alerts():
     request that has no region.
     """
     wanted = set(request.args.getlist("group_id"))
+    record_dispatch_presence(current_user()["id"], "alerts", wanted)
     names = {row["name"] for row in query_all("SELECT id, name FROM dispatcher_groups") if str(row["id"]) in wanted}
     rows = query_all("SELECT * FROM driver_requests WHERE status = 'new' ORDER BY id DESC LIMIT 200")
     alerts = []
@@ -3449,6 +3476,12 @@ def dispatch_dashboard():
             for group in group_options()
             if group["name"] in saved_names
         }
+    if not request.args.get("search") and not request.args.get("depot_id"):
+        record_dispatch_presence(user["id"], "board", selected_group_set)
+    reach = driver_reach(item["driver_user_id"] for item in requests)
+    for item in requests:
+        item["reach"] = reach.get(item["driver_user_id"], "off")
+        item["reach_label"] = DRIVER_REACH_LABELS[item["reach"]]
     active_requests = [item for item in requests if item["status"] != "done"]
     done_requests = [item for item in requests if item["status"] == "done"]
     visible_requests = requests if view_mode == "full" else active_requests
@@ -3487,7 +3520,7 @@ def dispatch_dashboard():
                 <td class="c-queue"><span class="queue-pill">{{ item.dispatcher_group_name or 'Unassigned' }}</span></td>
                 <td class="c-depot">{{ item.depot_name }}</td>
                 <td class="c-truck"><span class="m-label">Truck </span>{{ item.truck_number }}</td>
-                <td class="c-driver">{{ item.driver_name }}</td>
+                <td class="c-driver"><span class="reach-dot {{ item.reach }}" title="{{ item.reach_label }}"></span>{{ item.driver_name }}</td>
                 <td class="c-supply{% if not item.supply_number %} m-empty{% endif %}"><span class="m-label">Supply </span><strong>{{ item.supply_number or '-' }}</strong></td>
                 <td class="c-request"><strong>{{ item.request_type_label }}</strong></td>
                 <td class="c-details{% if not item.details_summary %} m-empty{% endif %}"><div class="cell-clip">{{ item.details_summary or '-' }}</div></td>
@@ -3865,6 +3898,7 @@ def dispatch_dashboard():
       if (window.matchMedia("(max-width: 820px)").matches) document.getElementById("dispatch-filters").open = false;
       let dispatchRefreshBusy = false;
       let lastBoardHtml = document.getElementById("dispatch-board").innerHTML;
+      let lastBoardEtag = "";
       const queueMenu = document.getElementById("queue-menu");
       const queueMenuForm = document.getElementById("queue-menu-form");
       const queueMenuDeleteForm = document.getElementById("queue-menu-delete-form");
@@ -4018,9 +4052,15 @@ def dispatch_dashboard():
         try {
           const response = await fetch(window.location.href, {
             cache: "no-store",
-            headers: { "X-Requested-With": "dispatch-refresh" }
+            headers: lastBoardEtag ? { "X-Requested-With": "dispatch-refresh", "If-None-Match": lastBoardEtag } : { "X-Requested-With": "dispatch-refresh" }
           });
+          const status = document.getElementById("dispatch-live-status");
+          if (response.status === 304) {
+            if (status) status.textContent = "Live · " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+            return;
+          }
           if (!response.ok) return;
+          lastBoardEtag = response.headers.get("ETag") || "";
           const html = await response.text();
           const doc = new DOMParser().parseFromString(html, "text/html");
           const nextBoard = doc.getElementById("dispatch-board");
@@ -4031,7 +4071,6 @@ def dispatch_dashboard():
             board.innerHTML = nextBoard.innerHTML;
             updateBulkDeleteButton();
           }
-          const status = document.getElementById("dispatch-live-status");
           if (status) status.textContent = "Live · " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
         } catch (error) {
           const status = document.getElementById("dispatch-live-status");
@@ -4041,7 +4080,7 @@ def dispatch_dashboard():
         }
       }
       updateBulkDeleteButton();
-      setInterval(refreshDispatchBoard, 1000);
+      setInterval(refreshDispatchBoard, 3000);
       // Close the filter drop-down when clicking elsewhere.
       document.addEventListener("click", (event) => {
         const panel = document.getElementById("dispatch-filters");
@@ -4067,7 +4106,7 @@ def dispatch_dashboard():
       window.addEventListener("scroll", hideCellPop, true);
     </script>
     """
-    return render_page(
+    html = render_page(
         "Dispatch",
         dense_body,
         requests=requests,
@@ -4091,6 +4130,18 @@ def dispatch_dashboard():
         desk_hours=int(app.config["DESK_HOURS"]) if app.config["DESK_HOURS"] == int(app.config["DESK_HOURS"]) else app.config["DESK_HOURS"],
         push_on=push_enabled(),
     )
+    if request.headers.get("X-Requested-With") != "dispatch-refresh":
+        return html
+    # The open board asks every few seconds. When nothing has changed, answer
+    # "no change" (a few bytes) instead of sending the whole page again.
+    etag = '"' + hashlib.sha1(html.encode("utf-8")).hexdigest() + '"'
+    if request.headers.get("If-None-Match") == etag:
+        response = app.response_class(status=304)
+    else:
+        response = app.response_class(html, mimetype="text/html")
+    response.headers["ETag"] = etag
+    response.headers["Cache-Control"] = "no-store"
+    return response
     body = """
     <section class="hero">
       <div>
@@ -4694,6 +4745,102 @@ def complete_request(request_id):
 
 DRIVER_MESSAGE_MAX_LENGTH = 500
 
+# --- Who's around -------------------------------------------------------------
+# The dispatch board and the driver screen already check in every few seconds.
+# Those check-ins are noted (at most every 30-60 seconds, to spare the database)
+# so each side can see whether the other is there.
+DISPATCH_ONLINE_MINUTES = 2
+DRIVER_ONLINE_MINUTES = 3
+_presence_written = {}
+
+
+def _presence_due(key, value, every_seconds):
+    if app.config.get("TESTING"):
+        return True
+    now = time.monotonic()
+    last = _presence_written.get(key)
+    if last and last[0] == value and now - last[1] < every_seconds:
+        return False
+    _presence_written[key] = (value, now)
+    return True
+
+
+def minutes_ago_iso(minutes):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def record_dispatch_presence(user_id, source, group_ids):
+    """A dispatcher's board (or PC notifications) is open, covering these regions (none = all)."""
+    groups = ",".join(sorted({str(g) for g in group_ids if str(g).isdigit()}, key=int))
+    if not _presence_due(("dispatch", user_id, source), groups, 30):
+        return
+    execute(
+        """
+        INSERT INTO dispatch_presence (user_id, source, group_ids, last_seen_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (user_id, source) DO UPDATE SET group_ids = excluded.group_ids, last_seen_at = excluded.last_seen_at
+        """,
+        (user_id, source, groups, now_iso()),
+    )
+
+
+def record_driver_seen(user_id):
+    if _presence_due(("driver", user_id), "", 60):
+        execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (now_iso(), user_id))
+
+
+def dispatch_online_for_depot(depot_id):
+    """Is someone on Dispatch for this depot's region right now?
+
+    Yes if a dispatcher has the board (or PC notifications) open showing that region
+    (or all regions), or a phone dispatcher is on duty for it.
+    """
+    row = query_one(
+        """
+        SELECT d.dispatcher_group_id AS group_id, g.name AS group_name
+        FROM depots d LEFT JOIN dispatcher_groups g ON g.id = d.dispatcher_group_id
+        WHERE d.id = ?
+        """,
+        (depot_id,),
+    ) if depot_id else None
+    group_id = row["group_id"] if row else None
+    rows = query_all(
+        """
+        SELECT p.group_ids
+        FROM dispatch_presence p JOIN users u ON u.id = p.user_id
+        WHERE u.active = 1 AND p.last_seen_at >= ?
+        """,
+        (minutes_ago_iso(DISPATCH_ONLINE_MINUTES),),
+    )
+    for presence in rows:
+        ids = {part for part in (presence["group_ids"] or "").split(",") if part}
+        if not ids or group_id is None or str(group_id) in ids:
+            return True
+    return bool(on_duty_subscriptions(row["group_name"] if row else None))
+
+
+DRIVER_REACH_LABELS = {
+    "app": "App open now",
+    "push": "App closed, but gets notifications",
+    "off": "Not in the app and no notifications - phone them",
+}
+
+
+def driver_reach(driver_ids):
+    """For each driver: 'app' (app open), 'push' (can get a notification) or 'off'."""
+    ids = sorted({int(i) for i in driver_ids if i})
+    if not ids:
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    cutoff = minutes_ago_iso(DRIVER_ONLINE_MINUTES)
+    reach = {i: "off" for i in ids}
+    for row in query_all(f"SELECT DISTINCT user_id FROM push_subscriptions WHERE user_id IN ({placeholders})", ids):
+        reach[row["user_id"]] = "push"
+    for row in query_all(f"SELECT id, last_seen_at FROM users WHERE id IN ({placeholders})", ids):
+        if row["last_seen_at"] and row["last_seen_at"] >= cutoff:
+            reach[row["id"]] = "app"
+    return reach
+
 
 def message_depot_scope(user):
     """Depot users can only message drivers based at their own depots (None = no limit)."""
@@ -4722,6 +4869,13 @@ def message_driver_options(user):
         """,
         params,
     ))
+
+
+def with_reach(drivers):
+    reach = driver_reach(driver["id"] for driver in drivers)
+    for driver in drivers:
+        driver["reach"] = reach.get(driver["id"], "off")
+    return drivers
 
 
 def driver_past_messages(user_id):
@@ -4848,7 +5002,7 @@ def dispatch_messages():
             <input id="message-driver-search" type="search" placeholder="Type a name or driver number to filter" autocomplete="off">
             <select id="message-driver" name="driver_user_id" required size="6" style="margin-top:8px;">
               {% for driver in drivers %}
-                <option value="{{ driver.id }}" {% if driver.id == chosen %}selected{% endif %}>{{ driver.display_name }}{% if driver.driver_number %} · #{{ driver.driver_number }}{% endif %}{% if driver.depot_name %} · {{ driver.depot_name }}{% endif %}</option>
+                <option value="{{ driver.id }}" {% if driver.id == chosen %}selected{% endif %}>{{ driver.display_name }}{% if driver.driver_number %} · #{{ driver.driver_number }}{% endif %}{% if driver.depot_name %} · {{ driver.depot_name }}{% endif %}{% if driver.reach == 'app' %} · ● app open{% elif driver.reach == 'push' %} · notifications on{% endif %}</option>
               {% endfor %}
             </select>
           </div>
@@ -4901,7 +5055,7 @@ def dispatch_messages():
     return render_page(
         "Driver messages",
         body,
-        drivers=message_driver_options(user),
+        drivers=with_reach(message_driver_options(user)),
         user=user,
         sent=sent,
         chosen=chosen,
