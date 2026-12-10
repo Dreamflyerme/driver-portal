@@ -1221,11 +1221,20 @@ BASE_TEMPLATE = """
       return reg && reg.pushManager ? reg.pushManager.getSubscription() : null;
     }
     async function save(sub) {
-      await fetch("/push/subscribe", {
-        method: "POST", headers: {"Content-Type": "application/json"},
+      const response = await fetch("/push/subscribe", {
+        method: "POST", headers: {"Content-Type": "application/json", "X-Requested-With": "fetch"},
         body: JSON.stringify({subscription: sub.toJSON(), device_kind: isPhone ? "phone" : "pc"})
       });
+      if (!response.ok) throw new Error("the server refused it (" + response.status + ")");
       return sub.endpoint;
+    }
+    // Run one step; if it fails, say which step and why, so problems can be reported.
+    async function step(name, work) {
+      try { return await work(); }
+      catch (err) { throw new Error(name + ": " + ((err && (err.message || err.name)) || err)); }
+    }
+    function withTimeout(promise, seconds, what) {
+      return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(what + " took too long")), seconds * 1000))]);
     }
     // Ask permission (must be called from a tap/click) and register this device.
     async function subscribe() {
@@ -1233,10 +1242,31 @@ BASE_TEMPLATE = """
       if (s !== "ask" && s !== "allowed") return {error: s};
       const permission = await Notification.requestPermission();
       if (permission !== "granted") return {error: "blocked"};
-      const reg = await navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready);
-      let sub = await reg.pushManager.getSubscription();
-      if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: keyBytes(key)});
-      return {endpoint: await save(sub)};
+      const reg = await step("Setting up the app helper", async () => {
+        await navigator.serviceWorker.register("/sw.js");
+        return withTimeout(navigator.serviceWorker.ready, 20, "Starting the app helper");
+      });
+      const sub = await step("Registering with the browser's push service", async () => {
+        const options = {userVisibleOnly: true, applicationServerKey: keyBytes(key)};
+        let existing = await reg.pushManager.getSubscription();
+        try {
+          return existing || await reg.pushManager.subscribe(options);
+        } catch (err) {
+          // A leftover registration (for example from an older key) blocks a new one: clear it and try once more.
+          existing = await reg.pushManager.getSubscription();
+          if (existing) await existing.unsubscribe();
+          return reg.pushManager.subscribe(options);
+        }
+      });
+      return {endpoint: await step("Saving this device", () => save(sub))};
+    }
+    // Turn a failure from subscribe() into a message for the screen.
+    function explain(err) {
+      return {error: "failed", detail: (err && err.message) || String(err)};
+    }
+    function describe(result) {
+      if (result.error === "failed") return "Couldn't turn on notifications. " + result.detail;
+      return messages[result.error] || "Couldn't turn on notifications.";
     }
     // Keep an existing registration linked to whoever is logged in now.
     async function relink() {
@@ -1250,7 +1280,7 @@ BASE_TEMPLATE = """
       unsupported: "This browser can't show notifications.",
       blocked: "Notifications are blocked for this site. Allow them in your phone or browser settings, then try again."
     };
-    return {key, isPhone, isIOS, standalone, state, subscribe, relink, currentSubscription, messages};
+    return {key, isPhone, isIOS, standalone, state, subscribe, relink, currentSubscription, messages, explain, describe};
   })();
   </script>
   <style>
@@ -2475,9 +2505,9 @@ def driver_home():
         }
         button.addEventListener("click", async () => {
           button.disabled = true; button.textContent = "Turning on...";
-          const result = await QD.subscribe().catch(() => ({error: "unsupported"}));
+          const result = await QD.subscribe().catch(QD.explain);
           button.disabled = false; button.textContent = "Turn on";
-          if (result.error) { text.innerHTML = "<strong>Notifications</strong>" + (QD.messages[result.error] || "Couldn't turn on notifications."); return; }
+          if (result.error) { text.innerHTML = "<strong>Notifications</strong>"; text.append(QD.describe(result)); return; }
           show();
         });
         show();
@@ -3002,8 +3032,11 @@ def dispatch_start():
           const button = document.getElementById("desk-start");
           button.disabled = true; button.textContent = "Starting...";
           // Asking here, on the tap, is what lets iPhone and Android show the permission prompt.
-          const result = await QD.subscribe().catch(() => ({error: "unsupported"}));
+          const result = await QD.subscribe().catch(QD.explain);
           if (result.endpoint) document.getElementById("desk-endpoint").value = result.endpoint;
+          else if (result.error === "failed" && !window.confirm(QD.describe(result) + " Start dispatching without notifications?")) {
+            button.disabled = false; button.textContent = "Start"; note.textContent = QD.describe(result); return;
+          }
           submitting = true;
           form.submit();
         });
@@ -3250,8 +3283,8 @@ def dispatch_dashboard():
         document.getElementById("pc-push-confirm").addEventListener("click", async () => {
           const ids = [...document.querySelectorAll("#pc-push-regions input:checked")].map((i) => Number(i.value));
           if (!ids.length) { note.textContent = "Choose at least one region."; return; }
-          const result = await QD.subscribe().catch(() => ({error: "unsupported"}));
-          if (result.error) { note.textContent = QD.messages[result.error] || "Couldn't turn on notifications."; return; }
+          const result = await QD.subscribe().catch(QD.explain);
+          if (result.error) { note.textContent = QD.describe(result); return; }
           await post("/push/duty", {endpoint: result.endpoint, group_ids: ids});
           modal.style.display = "none";
           refresh();
