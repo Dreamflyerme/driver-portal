@@ -1199,6 +1199,9 @@ BASE_TEMPLATE = """
   // Shared phone/PC and notification helpers (QD = QuickDispatch).
   window.QD = (function () {
     const key = "{{ push_key }}";
+    // The app helper (service worker). Not called "sw.js": ad blockers block that name,
+    // because spam sites use it for their notification pop-ups.
+    const HELPER = "/quickdispatch-app.js";
     const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
     const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     // A phone or tablet (touch screen) or the installed app counts as a phone.
@@ -1228,14 +1231,14 @@ BASE_TEMPLATE = """
       if (!response.ok) throw new Error("the server refused it (" + response.status + ")");
       return sub.endpoint;
     }
-    // Describe where /sw.js actually leads from this browser, to help track down a redirect.
+    // Describe where the helper file actually leads from this browser, to help track down a redirect.
     async function redirectReport() {
       const parts = [];
       for (const [label, options] of [["with login", {cache: "no-store"}], ["without login", {cache: "no-store", credentials: "omit"}]]) {
         try {
-          const r = await fetch("/sw.js", options);
+          const r = await fetch(HELPER, options);
           parts.push(label + ": " + r.status + (r.redirected ? " via redirect to " + r.url : " direct"));
-        } catch (e) { parts.push(label + ": " + (e.message || e)); }
+        } catch (e) { parts.push(label + ": " + (e.message || e) + " (probably blocked by an ad blocker or security software)"); }
       }
       return " [Check " + parts.join("; ") + "]";
     }
@@ -1243,10 +1246,10 @@ BASE_TEMPLATE = """
     // which browsers refuse for the app helper. Wake the server and try again a few times.
     async function registerHelper() {
       for (let attempt = 1; ; attempt++) {
-        try { return await navigator.serviceWorker.register("/sw.js"); }
+        try { return await navigator.serviceWorker.register(HELPER); }
         catch (err) {
           if (attempt >= 4) throw new Error(((err && err.message) || err) + await redirectReport());
-          await fetch("/sw.js", {cache: "no-store"}).catch(() => null);
+          await fetch(HELPER, {cache: "no-store"}).catch(() => null);
           await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
         }
       }
@@ -1893,7 +1896,7 @@ BASE_TEMPLATE = """
 (function(){
   // Phone app support: register the service worker and offer "Add to Home Screen".
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => navigator.serviceWorker.register('{{ url_for("service_worker") }}').catch(() => {}));
+    window.addEventListener('load', () => navigator.serviceWorker.register('/quickdispatch-app.js').catch(() => {}));
   }
   {% if user %}window.addEventListener('load', () => { window.QD.relink().catch(() => {}); });{% endif %}
   const banner = document.getElementById('install-banner');
@@ -1989,7 +1992,8 @@ def web_manifest():
     return response
 
 
-@app.route("/sw.js")
+@app.route("/quickdispatch-app.js")
+@app.route("/sw.js")  # old address, kept so devices that installed it earlier still get updates
 def service_worker():
     # Served from the site root so it can look after every page of the app.
     response = app.send_static_file("sw.js")

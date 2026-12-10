@@ -247,9 +247,11 @@ class PhoneAppTest(PortalTestCase):
         for icon in data["icons"]:
             with self.client.get(icon["src"]) as response:
                 self.assertEqual(response.status_code, 200, icon["src"])
-        with self.client.get("/sw.js") as worker:
-            self.assertEqual(worker.status_code, 200)
-            self.assertIn("javascript", worker.headers["Content-Type"])
+        for address in ("/quickdispatch-app.js", "/sw.js"):
+            with self.client.get(address) as worker:
+                self.assertEqual(worker.status_code, 200, address)
+                self.assertIn("javascript", worker.headers["Content-Type"])
+                self.assertIn(b'addEventListener("push"', worker.data)
         with self.client.get("/offline") as offline:
             self.assertIn(b"No connection", offline.data)
         login_page = self.client.get("/login").data
