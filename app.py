@@ -2130,6 +2130,9 @@ BASE_TEMPLATE = """
   .pc-push-last{flex-basis:100%;margin:-4px 0 0}
   .pc-push-warn{flex-basis:100%;background:#fef3c7;border:1px solid #fcd34d;color:#78350f;border-radius:8px;padding:10px 12px;font-size:14px;line-height:1.45}
   .pc-push-warn strong{display:block}
+  .pc-push-log{flex-basis:100%;font-size:13px}
+  .pc-push-log summary{cursor:pointer;color:var(--muted);font-weight:700}
+  .pc-push-log pre{max-height:220px;overflow:auto;background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px;font-size:12px;line-height:1.45;white-space:pre-wrap;margin:6px 0}
   .pc-push-warn code{background:#fff;border-radius:4px;padding:1px 5px}
   .push-card .push-text strong{display:block;font-size:15px}
   .push-card.on{border-color:#a7f3d0;background:#ecfdf5}
@@ -4157,6 +4160,13 @@ def dispatch_dashboard():
       <button class="btn ghost" type="button" id="pc-push-off" hidden>Turn off</button>
       <div class="pc-push-last small" id="pc-push-last" hidden></div>
       <div class="pc-push-warn" id="pc-push-warn" hidden></div>
+      <details class="pc-push-log" id="pc-push-log-box" hidden>
+        <summary>Troubleshooting log</summary>
+        <p class="small">What this board has done lately. If pop-ups go missing, click <b>Copy</b> and send it to your admin.</p>
+        <pre id="pc-push-log"></pre>
+        <button class="btn ghost compact" type="button" id="pc-push-log-copy">Copy</button>
+        <button class="btn ghost compact" type="button" id="pc-push-log-clear">Clear</button>
+      </details>
     </section>
     <div class="modal-backdrop" id="pc-push-modal">
       <div class="modal">
@@ -4192,6 +4202,28 @@ def dispatch_dashboard():
         const warn = document.getElementById("pc-push-warn");
         const PAUSE = "qd-pc-alerts-paused";
         let unread = 0, audio = null, checking = false, lastTick = 0;
+        const LOG = "qd-pc-alerts-log";
+        const logBox = document.getElementById("pc-push-log-box");
+        const logPre = document.getElementById("pc-push-log");
+        let hiddenTicks = 0, lastWorkerTick = 0;
+        function log(message) {
+          let lines = [];
+          try { lines = JSON.parse(localStorage.getItem(LOG) || "[]"); } catch (_) {}
+          const stamp = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+          lines.push(stamp + "  " + message);
+          lines = lines.slice(-60);
+          localStorage.setItem(LOG, JSON.stringify(lines));
+          showLog(lines);
+        }
+        function showLog(lines) {
+          if (!lines) { try { lines = JSON.parse(localStorage.getItem(LOG) || "[]"); } catch (_) { lines = []; } }
+          logPre.textContent = lines.slice().reverse().join("\\n") || "Nothing yet.";
+        }
+        document.getElementById("pc-push-log-copy").addEventListener("click", async () => {
+          const info = "Browser: " + navigator.userAgent + "\\nPermission: " + (("Notification" in window) ? Notification.permission : "none") + "\\nFocused: " + document.hasFocus() + "\\n\\n";
+          try { await navigator.clipboard.writeText(info + logPre.textContent); log("Log copied"); } catch (_) { log("Couldn't copy: select the text and press Ctrl+C"); }
+        });
+        document.getElementById("pc-push-log-clear").addEventListener("click", () => { localStorage.removeItem(LOG); showLog([]); });
 
         function settings() {
           try {
@@ -4232,9 +4264,20 @@ def dispatch_dashboard():
         document.addEventListener("keydown", unlockSound, {once: true});
 
         function popUp(alert, current) {
-          const shown = new Notification(alert.title, {body: alert.body, tag: "request-" + alert.id, icon: "{{ url_for('static', filename='icons/icon-192.png') }}"});
-          shown.onclick = () => { window.focus(); shown.close(); };
           if (current.sound) beep();
+          try {
+            // Each pop-up gets its own label (a repeat label is merged silently, with no banner)
+            // and stays on screen until it's clicked or closed.
+            const shown = new Notification(alert.title, {
+              body: alert.body, tag: "qd-" + alert.id + "-" + Date.now(), requireInteraction: true,
+              icon: "{{ url_for('static', filename='icons/icon-192.png') }}"
+            });
+            shown.onclick = () => { window.focus(); shown.close(); };
+            shown.onshow = () => log("Pop-up shown: " + alert.title + (document.hidden ? " (board in background)" : ""));
+            shown.onerror = () => log("Pop-up refused by the browser: " + alert.title);
+          } catch (error) {
+            log("Pop-up failed: " + alert.title + " - " + (error && error.message || error));
+          }
         }
         // Tab icon with a red count badge, so a new request shows even when this isn't the front tab.
         const iconLinks = [...document.querySelectorAll('link[rel="icon"]')];
@@ -4291,7 +4334,7 @@ def dispatch_dashboard():
           warn.hidden = false;
           document.getElementById("pc-push-warn-ok").onclick = () => { localStorage.removeItem(PAUSE); warn.hidden = true; };
         }
-        document.addEventListener("freeze", () => { localStorage.setItem("qd-pc-alerts-frozen", String(Date.now())); });
+        document.addEventListener("freeze", () => { localStorage.setItem("qd-pc-alerts-frozen", String(Date.now())); log("Chrome froze this tab"); });
         document.addEventListener("resume", () => {
           const at = Number(localStorage.getItem("qd-pc-alerts-frozen") || 0);
           if (at) notePause(at, Date.now());
@@ -4308,9 +4351,21 @@ def dispatch_dashboard():
           // A long gap between ticks means the page itself was paused (not a slow server).
           const tick = Date.now();
           if (lastTick) notePause(lastTick, tick);
+          if (lastTick && tick - lastTick > 45000) log("Board was paused for " + Math.round((tick - lastTick) / 1000) + "s (no checks then)");
           lastTick = tick;
+          if (document.hidden) {
+            hiddenTicks++;
+            if (hiddenTicks === 1 || hiddenTicks % 15 === 0) log("Checking in the background (" + (Date.now() - lastWorkerTick < 10000 ? "background timer" : "normal timer only") + ", " + hiddenTicks + " checks so far)");
+          } else if (hiddenTicks) {
+            log("Back on the board after " + hiddenTicks + " background checks");
+            hiddenTicks = 0;
+          }
           const current = settings();
-          if (!current || checking || Notification.permission !== "granted") return;
+          if (!current || checking) return;
+          if (Notification.permission !== "granted") {
+            if (!check.warned) { log("Notifications aren't allowed for this site (" + Notification.permission + ")"); check.warned = true; }
+            return;
+          }
           checking = true;
           try {
             const alerts = await fetchAlerts(current);
@@ -4319,15 +4374,22 @@ def dispatch_dashboard():
             last.hidden = false;
             const ids = seen();
             let fresh = 0;
+            const titles = [];
             for (const alert of alerts.slice().reverse()) {
               if (ids.has(alert.id)) continue;
               ids.add(alert.id);
               popUp(alert, current);
+              titles.push(alert.title);
               fresh++;
             }
-            if (fresh) { saveSeen(ids); unread += fresh; showCount(); }
-          } catch (_) {
+            if (fresh) {
+              saveSeen(ids); unread += fresh; showCount();
+              log(fresh + " new: " + titles.join(", ") + (document.hidden ? " (board in background)" : ""));
+              if (window.refreshDispatchBoard) window.refreshDispatchBoard(true);
+            }
+          } catch (error) {
             // Network blip or the server waking up: try again on the next tick.
+            log("Check failed: " + (error && error.message || error));
           } finally {
             checking = false;
           }
@@ -4347,10 +4409,11 @@ def dispatch_dashboard():
             const until = new Date(current.until).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
             text.innerHTML = "<strong>PC notifications: on</strong>" + escape(current.names.join(", ")) + " - until " + escape(until) + (current.sound ? " - with sound" : "") + ". Keep this board open in a tab.";
             on.hidden = true; off.hidden = false; test.hidden = false;
+            logBox.hidden = false; showLog();
           } else {
             text.innerHTML = "<strong>PC notifications: off</strong>Get a pop-up on this computer when a new request arrives.";
             on.hidden = false; off.hidden = true; test.hidden = true;
-            last.hidden = true;
+            last.hidden = true; logBox.hidden = true;
           }
           showPause();
         }
@@ -4381,6 +4444,7 @@ def dispatch_dashboard():
         test.addEventListener("click", () => {
           const current = settings() || {sound: true};
           unlockSound();
+          log("Test clicked");
           popUp({id: "test", title: "QuickDispatch test", body: "PC notifications are working. The tab icon shows a red count until you click back into the board."}, current);
           unread += 1; showCount();
         });
@@ -4391,8 +4455,9 @@ def dispatch_dashboard():
         try {
           const code = "setInterval(function () { postMessage(0); }, 4000);";
           ticks = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
-          ticks.onmessage = check;
-        } catch (_) {}
+          ticks.onmessage = () => { lastWorkerTick = Date.now(); check(); };
+          ticks.onerror = () => log("Background timer blocked; using the normal timer");
+        } catch (_) { log("Background timer unavailable; using the normal timer"); }
         // A plain timer as well, in case the worker is blocked. Two ticks are harmless: check() skips overlaps.
         setInterval(check, 4000);
         setInterval(render, 60000);  // shows "off" once the time runs out
@@ -4706,8 +4771,14 @@ def dispatch_dashboard():
           form.requestSubmit();
         });
       }
-      async function refreshDispatchBoard() {
-        if (dispatchRefreshBusy || document.hidden || dispatchOverlayOpen()) return;
+      let lastHiddenRefresh = 0;
+      async function refreshDispatchBoard(force) {
+        if (dispatchRefreshBusy || dispatchOverlayOpen()) return;
+        // In a background tab, refresh every 15 seconds so the board is current when you look.
+        if (document.hidden && force !== true) {
+          if (Date.now() - lastHiddenRefresh < 15000) return;
+        }
+        if (document.hidden) lastHiddenRefresh = Date.now();
         dispatchRefreshBusy = true;
         try {
           const response = await fetch(window.location.href, {
@@ -4740,7 +4811,9 @@ def dispatch_dashboard():
         }
       }
       updateBulkDeleteButton();
+      window.refreshDispatchBoard = refreshDispatchBoard;
       setInterval(refreshDispatchBoard, 3000);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshDispatchBoard(true); });
       // Close the filter drop-down when clicking elsewhere.
       document.addEventListener("click", (event) => {
         const panel = document.getElementById("dispatch-filters");

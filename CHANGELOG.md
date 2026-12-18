@@ -2,6 +2,10 @@
 
 ## PC pop-ups: more reliable, and a badge on the tab
 
+- Each pop-up now has its own label and **stays on screen until it's clicked**. Before, a repeat (like pressing Test twice) was merged silently into the first, with no banner.
+- The sound plays even if the pop-up itself fails.
+- The board **keeps refreshing in a background tab** (every 15 seconds, and straight away when a new request arrives or you come back), instead of waiting until you click on it.
+- **Troubleshooting log** on the PC notifications card: when it checked, whether it was in the background, each pop-up shown or refused, and any errors. **Copy** puts it on the clipboard to send to your admin.
 - The board's tab icon shows a **red count** of new requests, and the tab title says **"(1) New request"**, until you click back into the board. **Test** shows the badge too.
 - The board now catches up straight away when you come back to it, and keeps a plain timer going alongside the background one, in case the background one is blocked.
 - The PC notifications card shows **Last checked** with the time. If Chrome **paused the board in the background** (it does this to save memory or power, and a paused page can't check for anything), the card says when, and how to stop it: add the site under **Always keep these sites active** in `chrome://settings/performance`.

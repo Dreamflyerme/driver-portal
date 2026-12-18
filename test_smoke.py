@@ -480,6 +480,10 @@ class PcPageAlertsTest(PortalTestCase):
         self.assertIn("Always keep these sites active", page)
         self.assertIn("function setBadge", page)
         self.assertIn("setInterval(check, 4000);", page)  # plain timer runs even if the worker is blocked
+        self.assertIn("requireInteraction: true", page)  # pop-ups stay up until clicked
+        self.assertIn('id="pc-push-log"', page)
+        # Scripts must not contain raw line breaks inside strings (a past bug broke the whole card).
+        self.assertNotIn('join("\n")', page.replace('join("\\n")', ""))
 
     def test_only_new_requests_in_chosen_regions(self):
         dispatch = portal.app.test_client()
