@@ -484,11 +484,22 @@ class PcPageAlertsTest(PortalTestCase):
         self.assertTrue(backup.content_type.startswith("text/html"))
         self.assertTrue(__import__("json").loads(backup.get_data(as_text=True))["requests"])
         page = dispatch.get("/dispatch").get_data(as_text=True)
-        self.assertIn('"X-Requested-With": "dispatch-check"', page)
+        self.assertIn("qdPcAlertData", page)
         self.assertNotIn("/dispatch/alerts?", page)
         driver = portal.app.test_client()
         driver.post("/login", data={"username": "demo_driver", "password": "driver123"})
         self.assertNotEqual(driver.get("/dispatch", headers={"X-Requested-With": "dispatch-check"}).status_code, 200)
+
+    def test_board_refresh_carries_popup_data_for_cookie_regions(self):
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        self.send("Clandeboye")
+        page = dispatch.get("/dispatch").get_data(as_text=True)
+        self.assertNotIn('id="pc-alert-data"', page)  # nothing extra until PC pop-ups are on
+        dispatch.set_cookie("qd_pc_regions", str(self.group["Clandeboye"]))
+        refreshed = dispatch.get("/dispatch", headers={"X-Requested-With": "dispatch-refresh"}).get_data(as_text=True)
+        self.assertIn('id="pc-alert-data"', refreshed)
+        self.assertIn("Clandeboye", refreshed.split('id="pc-alert-data">', 1)[1].split("</script>", 1)[0])
 
     def test_board_has_tab_badge_and_pause_warning(self):
         dispatch = portal.app.test_client()
@@ -535,7 +546,7 @@ class PcPageAlertsTest(PortalTestCase):
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
         page = dispatch.get("/dispatch").get_data(as_text=True)
         self.assertIn('id="pc-push"', page)
-        self.assertIn('"X-Requested-With": "dispatch-check"', page)
+        self.assertIn("qdPcAlertData", page)
 
 class DriverMessagesTest(PortalTestCase):
     """Dispatch can send a driver a message that stays up until they tap Got it."""

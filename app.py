@@ -3960,7 +3960,23 @@ def dispatch_alerts_response(as_page=False):
     "dispatch-check" header), because some work web filters block addresses with
     words like "alerts" in them.
     """
-    wanted = set(request.args.getlist("group_id"))
+    payload = pc_alert_payload(set(request.args.getlist("group_id")))
+    response = jsonify(ok=True, **payload)
+    if as_page:
+        # Backup route: same answer, sent the way the board refresh is (as a web page).
+        response = app.response_class(response.get_data(as_text=True), mimetype="text/html")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def pc_alert_cookie_groups():
+    """Regions a PC board wants pop-ups for, from the qd_pc_regions cookie ("1.7")."""
+    raw = request.cookies.get("qd_pc_regions", "")
+    return {part for part in raw.split(".") if part.isdigit()}
+
+
+def pc_alert_payload(wanted):
+    """New requests (and access requests) in the given regions, for PC pop-ups."""
     record_dispatch_presence(current_user()["id"], "alerts", wanted)
     names = {row["name"] for row in query_all("SELECT id, name FROM dispatcher_groups") if str(row["id"]) in wanted}
     rows = query_all("SELECT * FROM driver_requests WHERE status = 'new' ORDER BY id DESC LIMIT 200")
@@ -3980,13 +3996,7 @@ def dispatch_alerts_response(as_page=False):
             "body": f"{person['depot_name'] or 'No depot'} · driver #{person['driver_number']}. Approve it on the board.",
         })
     # "skipped" and "regions" only feed the board's troubleshooting log.
-    response = jsonify(ok=True, requests=alerts[:50], skipped=skipped, regions=sorted(names))
-    if as_page:
-        # Backup route: same answer, sent the way the board refresh is (as a web page),
-        # for work filters that hold up or block anything that isn't one.
-        response = app.response_class(response.get_data(as_text=True), mimetype="text/html")
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    return {"requests": alerts[:50], "skipped": skipped, "regions": sorted(names)}
 
 
 @app.route("/dispatch")
@@ -3996,6 +4006,7 @@ def dispatch_dashboard():
         return dispatch_alerts_response()
     if request.args.get("pc_check") == "1":
         return dispatch_alerts_response(as_page=True)
+    pc_alert_groups = pc_alert_cookie_groups()
     user = current_user()
     desk = active_desk()
     profile_id = request.args.get("profile_id", "")
@@ -4199,6 +4210,7 @@ def dispatch_dashboard():
         <button class="btn full" type="button" id="pc-push-confirm">Turn on notifications</button>
       </div>
     </div>
+    {% if pc_alerts %}<script type="application/json" id="pc-alert-data">{{ pc_alerts|tojson }}</script>{% endif %}
     <script>
       // PC notifications come from this open page (not the background helper, which
       // some work networks block). The page checks for new requests every few seconds,
@@ -4358,47 +4370,49 @@ def dispatch_dashboard():
           check();
         });
 
-        // Two ways to ask, both at the board's own address (some work filters block
-        // addresses containing "alerts"). Each try gives up after 8 seconds, so one
-        // stuck request can't stop every later check.
-        let route = "main";
-        async function ask(url, headers) {
-          const stop = new AbortController();
-          const timer = setTimeout(() => stop.abort(), 8000);
-          try {
-            const response = await fetch(url, {cache: "no-store", headers, signal: stop.signal});
-            if (!response.ok) throw new Error("server said " + response.status);
-            if (response.redirected) throw new Error("redirected to " + response.url + " (logged out?)");
-            const text = await response.text();
-            try { return JSON.parse(text); } catch (_) { throw new Error("unexpected reply: " + text.slice(0, 60).split(String.fromCharCode(10)).join(" ")); }
-          } catch (error) {
-            if (error && error.name === "AbortError") throw new Error("no answer within 8 seconds");
-            throw error;
-          } finally { clearTimeout(timer); }
+        // The pop-up data rides inside the board's own refresh: some work PCs block
+        // every other request from the page (even at the same address). The regions
+        // wanted travel in a cookie, so the refresh request itself doesn't change.
+        const COOKIE = "qd_pc_regions";
+        let latest = null, primeNext = false;
+        function syncCookie() {
+          const current = settings();
+          document.cookie = current
+            ? COOKIE + "=" + current.groups.join(".") + "; path=/; max-age=" + Math.max(60, Math.round((current.until - Date.now()) / 1000)) + "; SameSite=Lax"
+            : COOKIE + "=; path=/; max-age=0; SameSite=Lax";
         }
-        async function fetchAlerts(current) {
-          const query = current.groups.map((id) => "group_id=" + encodeURIComponent(id)).join("&");
-          const base = "{{ url_for('dispatch_dashboard') }}?";
-          const main = () => ask(base + query, {"X-Requested-With": "dispatch-check"});
-          const backup = () => ask(base + "pc_check=1&" + query, {"X-Requested-With": "dispatch-refresh"});
-          let data;
-          try {
-            data = await (route === "main" ? main() : backup());
-          } catch (first) {
-            const other = route === "main" ? "backup" : "main";
-            try {
-              data = await (other === "main" ? main() : backup());
-            } catch (second) {
-              throw new Error(route + " route: " + first.message + "; " + other + " route: " + second.message);
-            }
-            log("Switched to the " + other + " route (" + route + " route: " + first.message + ")");
-            route = other;
-          }
-          // Log what the check saw, but only when it changes (not every few seconds).
+        function readData(doc) {
+          const element = doc && doc.getElementById("pc-alert-data");
+          if (!element) return null;
+          try { return JSON.parse(element.textContent); } catch (_) { return null; }
+        }
+        // Called by the board refresh with the new page (or null when nothing changed).
+        window.qdPcAlertData = (doc) => {
+          if (doc) latest = readData(doc);
+          deliver(latest);
+        };
+        function deliver(data) {
+          const current = settings();
+          if (!data || !current || !supported() || Notification.permission !== "granted") return;
+          last.textContent = "Last checked " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) + " (every few seconds)";
+          last.hidden = false;
           const skipped = Object.entries(data.skipped || {}).map(([name, count]) => count + " in " + name).join(", ");
           const summary = "Checks OK: " + (data.requests || []).length + " waiting in your regions (" + ((data.regions || []).join(", ") || "none matched") + ")" + (skipped ? "; not notifying " + skipped + " (region not ticked)" : "");
-          if (summary !== fetchAlerts.lastSummary) { log(summary); fetchAlerts.lastSummary = summary; }
-          return data.requests || [];
+          if (summary !== deliver.lastSummary) { log(summary); deliver.lastSummary = summary; }
+          const ids = seen();
+          let fresh = 0;
+          const titles = [];
+          for (const alert of (data.requests || []).slice().reverse()) {
+            if (ids.has(String(alert.id))) continue;
+            ids.add(String(alert.id));
+            if (!primeNext) { popUp(alert, current); titles.push(alert.title); fresh++; }
+          }
+          saveSeen(ids);
+          if (primeNext) { primeNext = false; return; }  // just turned on: what's waiting is already on the board
+          if (fresh) {
+            unread += fresh; showCount();
+            log(fresh + " new: " + titles.join(", ") + (document.hidden ? " (board in background)" : ""));
+          }
         }
         async function check() {
           // A long gap between ticks means the page itself was paused (not a slow server).
@@ -4423,26 +4437,11 @@ def dispatch_dashboard():
           checking = true;
           checkStarted = Date.now();
           try {
-            const alerts = await fetchAlerts(current);
-            if (check.lastError) { log("Checks working again"); check.lastError = null; }
-            const now = Date.now();
-            last.textContent = "Last checked " + new Date(now).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) + " (every few seconds)";
-            last.hidden = false;
-            const ids = seen();
-            let fresh = 0;
-            const titles = [];
-            for (const alert of alerts.slice().reverse()) {
-              if (ids.has(String(alert.id))) continue;
-              ids.add(String(alert.id));
-              popUp(alert, current);
-              titles.push(alert.title);
-              fresh++;
-            }
-            if (fresh) {
-              saveSeen(ids); unread += fresh; showCount();
-              log(fresh + " new: " + titles.join(", ") + (document.hidden ? " (board in background)" : ""));
-              if (window.refreshDispatchBoard) window.refreshDispatchBoard(true);
-            }
+            syncCookie();
+            // Refresh the board now (even in a background tab); it hands the data to deliver().
+            const result = window.refreshDispatchBoard ? await window.refreshDispatchBoard(true) : "error: board script missing";
+            if (result && result.indexOf("error") === 0) throw new Error(result.slice(7));
+            if (result === "ok" && check.lastError) { log("Checks working again"); check.lastError = null; }
           } catch (error) {
             // Network blip or the server waking up: try again on the next tick.
             const message = (error && error.message) || String(error);
@@ -4492,15 +4491,12 @@ def dispatch_dashboard():
           };
           localStorage.setItem(STORE, JSON.stringify(current));
           // Requests already waiting are on the board; only pop up for new ones from now on.
-          try {
-            const ids = seen();
-            (await fetchAlerts(current)).forEach((alert) => ids.add(String(alert.id)));
-            saveSeen(ids);
-          } catch (_) {}
+          primeNext = true;
+          syncCookie();
           modal.style.display = "none";
           render();
         });
-        off.addEventListener("click", () => { localStorage.removeItem(STORE); render(); });
+        off.addEventListener("click", () => { localStorage.removeItem(STORE); syncCookie(); render(); });
         test.addEventListener("click", () => {
           const current = settings() || {sound: true};
           unlockSound();
@@ -4520,9 +4516,12 @@ def dispatch_dashboard():
         } catch (_) { log("Background timer unavailable; using the normal timer"); }
         // A plain timer as well, in case the worker is blocked. Two ticks are harmless: check() skips overlaps.
         setInterval(check, 4000);
-        setInterval(render, 60000);  // shows "off" once the time runs out
+        setInterval(() => { render(); syncCookie(); }, 60000);  // shows "off" once the time runs out
         render();
-        if (settings()) log("Board opened (notifications version 5)");
+        syncCookie();
+        latest = readData(document);
+        if (settings()) log("Board opened (notifications version 6: using the board refresh)");
+        deliver(latest);
         check();
       })();
     </script>
@@ -4833,11 +4832,12 @@ def dispatch_dashboard():
         });
       }
       let lastHiddenRefresh = 0;
+      // Returns "ok", "skipped" or "error: ..." (the PC pop-ups use this).
       async function refreshDispatchBoard(force) {
-        if (dispatchRefreshBusy || dispatchOverlayOpen()) return;
+        if (dispatchRefreshBusy || dispatchOverlayOpen()) return "skipped";
         // In a background tab, refresh every 15 seconds so the board is current when you look.
         if (document.hidden && force !== true) {
-          if (Date.now() - lastHiddenRefresh < 15000) return;
+          if (Date.now() - lastHiddenRefresh < 15000) return "skipped";
         }
         if (document.hidden) lastHiddenRefresh = Date.now();
         dispatchRefreshBusy = true;
@@ -4849,9 +4849,10 @@ def dispatch_dashboard():
           const status = document.getElementById("dispatch-live-status");
           if (response.status === 304) {
             if (status) status.textContent = "Live · " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
-            return;
+            if (window.qdPcAlertData) window.qdPcAlertData(null);
+            return "ok";
           }
-          if (!response.ok) return;
+          if (!response.ok) return "error: server said " + response.status;
           lastBoardEtag = response.headers.get("ETag") || "";
           const html = await response.text();
           const doc = new DOMParser().parseFromString(html, "text/html");
@@ -4864,9 +4865,12 @@ def dispatch_dashboard():
             updateBulkDeleteButton();
           }
           if (status) status.textContent = "Live · " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+          if (window.qdPcAlertData) window.qdPcAlertData(doc);
+          return "ok";
         } catch (error) {
           const status = document.getElementById("dispatch-live-status");
           if (status) status.textContent = "Refresh paused";
+          return "error: " + ((error && error.message) || error);
         } finally {
           dispatchRefreshBusy = false;
         }
@@ -4925,6 +4929,9 @@ def dispatch_dashboard():
         push_on=push_enabled(),
         drivers_on=drivers_on_now_count(),
         access_requests=pending_access_requests(selected_group_set),
+        # PC pop-up data rides inside the board page and its refresh, because some
+        # work PCs block every other kind of request from the page.
+        pc_alerts=pc_alert_payload(pc_alert_groups) if pc_alert_groups else None,
     )
     if request.headers.get("X-Requested-With") != "dispatch-refresh":
         return html
