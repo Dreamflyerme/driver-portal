@@ -2130,9 +2130,8 @@ BASE_TEMPLATE = """
   .pc-push-last{flex-basis:100%;margin:-4px 0 0}
   .pc-push-warn{flex-basis:100%;background:#fef3c7;border:1px solid #fcd34d;color:#78350f;border-radius:8px;padding:10px 12px;font-size:14px;line-height:1.45}
   .pc-push-warn strong{display:block}
-  .pc-push-log{flex-basis:100%;font-size:13px}
-  .pc-push-log summary{cursor:pointer;color:var(--muted);font-weight:700}
-  .pc-push-log pre{max-height:220px;overflow:auto;background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px;font-size:12px;line-height:1.45;white-space:pre-wrap;margin:6px 0}
+  .pc-push-stay{flex-basis:100%;color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .pc-push-stay select{width:auto;min-height:34px;padding:4px 8px;font-size:14px}
   .pc-push-warn code{background:#fff;border-radius:4px;padding:1px 5px}
   .push-card .push-text strong{display:block;font-size:15px}
   .push-card.on{border-color:#a7f3d0;background:#ecfdf5}
@@ -4188,13 +4187,15 @@ def dispatch_dashboard():
       <button class="btn ghost" type="button" id="pc-push-off" hidden>Turn off</button>
       <div class="pc-push-last small" id="pc-push-last" hidden></div>
       <div class="pc-push-warn" id="pc-push-warn" hidden></div>
-      <details class="pc-push-log" id="pc-push-log-box" hidden>
-        <summary>Troubleshooting log</summary>
-        <p class="small">What this board has done lately. If pop-ups go missing, click <b>Copy</b> and send it to your admin.</p>
-        <pre id="pc-push-log"></pre>
-        <button class="btn ghost compact" type="button" id="pc-push-log-copy">Copy</button>
-        <button class="btn ghost compact" type="button" id="pc-push-log-clear">Clear</button>
-      </details>
+      <label class="pc-push-stay small" id="pc-push-stay-wrap" hidden>Pop-ups stay on screen for
+        <select id="pc-push-stay">
+          <option value="5">5 seconds</option>
+          <option value="10">10 seconds</option>
+          <option value="30">30 seconds</option>
+          <option value="60">1 minute</option>
+          <option value="0">Until I click them</option>
+        </select>
+      </label>
     </section>
     <div class="modal-backdrop" id="pc-push-modal">
       <div class="modal">
@@ -4232,27 +4233,32 @@ def dispatch_dashboard():
         const PAUSE = "qd-pc-alerts-paused";
         let unread = 0, audio = null, checking = false, lastTick = 0;
         const LOG = "qd-pc-alerts-log";
-        const logBox = document.getElementById("pc-push-log-box");
-        const logPre = document.getElementById("pc-push-log");
         let hiddenTicks = 0, lastWorkerTick = 0, checkStarted = 0;
-        function log(message) {
-          let lines = [];
-          try { lines = JSON.parse(localStorage.getItem(LOG) || "[]"); } catch (_) {}
-          const stamp = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
-          lines.push(stamp + "  " + message);
-          lines = lines.slice(-60);
-          localStorage.setItem(LOG, JSON.stringify(lines));
-          showLog(lines);
+        localStorage.removeItem(LOG);  // the old on-screen troubleshooting log
+        // Notes for whoever is fixing things (browser console, F12); nothing is shown on screen.
+        function log(message) { console.info("[PC notifications] " + message); }
+
+        // How long each pop-up stays on screen (0 = until clicked). Saved on this computer.
+        const STAY = "qd-pc-popup-seconds";
+        const stayPicker = document.getElementById("pc-push-stay");
+        const stayWrap = document.getElementById("pc-push-stay-wrap");
+        function staySeconds() {
+          const value = localStorage.getItem(STAY);
+          return value === null ? 10 : Number(value) || 0;
         }
-        function showLog(lines) {
-          if (!lines) { try { lines = JSON.parse(localStorage.getItem(LOG) || "[]"); } catch (_) { lines = []; } }
-          logPre.textContent = lines.slice().reverse().join("\\n") || "Nothing yet.";
+        stayPicker.value = String(staySeconds());
+        stayPicker.addEventListener("change", () => localStorage.setItem(STAY, stayPicker.value));
+        // Open pop-ups and when to close them. Closed by a timer and, in case Chrome
+        // slows timers in a background tab, on each check too.
+        let openPops = [];
+        function closeExpired() {
+          const now = Date.now();
+          openPops = openPops.filter((pop) => {
+            if (pop.until > now) return true;
+            try { pop.shown.close(); } catch (_) {}
+            return false;
+          });
         }
-        document.getElementById("pc-push-log-copy").addEventListener("click", async () => {
-          const info = "Browser: " + navigator.userAgent + "\\nPermission: " + (("Notification" in window) ? Notification.permission : "none") + "\\nFocused: " + document.hasFocus() + "\\n\\n";
-          try { await navigator.clipboard.writeText(info + logPre.textContent); log("Log copied"); } catch (_) { log("Couldn't copy: select the text and press Ctrl+C"); }
-        });
-        document.getElementById("pc-push-log-clear").addEventListener("click", () => { localStorage.removeItem(LOG); showLog([]); });
 
         function settings() {
           try {
@@ -4295,13 +4301,19 @@ def dispatch_dashboard():
         function popUp(alert, current) {
           if (current.sound) beep();
           try {
-            // Each pop-up gets its own label (a repeat label is merged silently, with no banner)
-            // and stays on screen until it's clicked or closed.
+            // Each pop-up gets its own label (a repeat label is merged silently, with no banner).
+            // It's kept on screen (so Windows doesn't hide it early), then closed after the
+            // time chosen on the card, unless that's "Until I click them".
             const shown = new Notification(alert.title, {
               body: alert.body, tag: "qd-" + alert.id + "-" + Date.now(), requireInteraction: true,
               icon: "{{ url_for('static', filename='icons/icon-192.png') }}"
             });
             shown.onclick = () => { window.focus(); shown.close(); };
+            const seconds = staySeconds();
+            if (seconds) {
+              openPops.push({shown, until: Date.now() + seconds * 1000});
+              setTimeout(closeExpired, seconds * 1000 + 50);
+            }
             shown.onshow = () => log("Pop-up shown: " + alert.title + (document.hidden ? " (board in background)" : ""));
             shown.onerror = () => log("Pop-up refused by the browser: " + alert.title);
           } catch (error) {
@@ -4334,7 +4346,7 @@ def dispatch_dashboard():
           badgeLink.href = canvas.toDataURL("image/png");
         }
         function showCount() {
-          document.title = unread ? "(" + unread + ") New request - " + baseTitle : baseTitle;
+          document.title = unread ? "(" + unread + ") \u26a0 New request - " + baseTitle : baseTitle;
           setBadge(unread);
         }
         // Clear the count once someone is actually looking at the board (clicked into it, or it has focus).
@@ -4415,6 +4427,7 @@ def dispatch_dashboard():
           }
         }
         async function check() {
+          closeExpired();
           // A long gap between ticks means the page itself was paused (not a slow server).
           const tick = Date.now();
           if (lastTick) notePause(lastTick, tick);
@@ -4468,11 +4481,11 @@ def dispatch_dashboard():
             const until = new Date(current.until).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
             text.innerHTML = "<strong>PC notifications: on</strong>" + escape(current.names.join(", ")) + " - until " + escape(until) + (current.sound ? " - with sound" : "") + ". Keep this board open in a tab.";
             on.hidden = true; off.hidden = false; test.hidden = false;
-            logBox.hidden = false; showLog();
+            stayWrap.hidden = false;
           } else {
             text.innerHTML = "<strong>PC notifications: off</strong>Get a pop-up on this computer when a new request arrives.";
             on.hidden = false; off.hidden = true; test.hidden = true;
-            last.hidden = true; logBox.hidden = true;
+            last.hidden = true; stayWrap.hidden = true;
           }
           showPause();
         }

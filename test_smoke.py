@@ -510,7 +510,8 @@ class PcPageAlertsTest(PortalTestCase):
         self.assertIn("function setBadge", page)
         self.assertIn("setInterval(check, 4000);", page)  # plain timer runs even if the worker is blocked
         self.assertIn("requireInteraction: true", page)  # pop-ups stay up until clicked
-        self.assertIn('id="pc-push-log"', page)
+        self.assertIn('id="pc-push-stay"', page)  # how long pop-ups stay
+        self.assertNotIn('id="pc-push-log"', page)  # troubleshooting log removed
         # Scripts must not contain raw line breaks inside strings (a past bug broke the whole card).
         self.assertNotIn('join("\n")', page.replace('join("\\n")', ""))
 

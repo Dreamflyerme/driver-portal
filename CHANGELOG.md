@@ -2,6 +2,9 @@
 
 ## PC pop-ups: more reliable, and a badge on the tab
 
+- **Choose how long pop-ups stay on screen:** 5, 10 (the default), 30 seconds, 1 minute, or until clicked. The setting is on the PC notifications card and saved on that computer.
+- The tab title now shows **⚠** with the count when a new request arrives, e.g. "(2) ⚠ New request".
+- The troubleshooting log has been removed from the card (its notes now go to the browser console, F12, for whoever is fixing things).
 - **Pop-ups now ride inside the board's own refresh.** Some work PCs block every other request from the page, even at the same address, so the separate checks never got through. The regions you chose travel in a small cookie. The log shows "notifications version 6".
 - Each check now **gives up after 8 seconds** (one stuck request used to stop every later check, silently), and if the normal route fails it tries a **backup route** that looks exactly like the board's own refresh. The log says when it switches, and shows "notifications version 5" when the board opens.
 - The troubleshooting log now says what each check found ("Checks OK: 2 waiting in your regions") and **which new requests it isn't notifying because their region isn't ticked**.
