@@ -2342,6 +2342,27 @@ BASE_TEMPLATE = """
   .dispatch-tools .segmented a.active{font-weight:600}
   .dispatch-tools .live-indicator{font-weight:500}
 
+  /* ---- Driver screen: buttons first, everything else compact ---- */
+  .driver-strip{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:0 0 12px;font-size:14px;color:var(--muted)}
+  .driver-who strong{color:var(--ink)}
+  .driver-who a{color:var(--blue);font-weight:600;text-decoration:none;margin-left:4px}
+  .driver-strip .presence-chip{margin-top:0;font-weight:600}
+  .driver-push{padding:10px 12px;margin-bottom:12px}
+  .driver-push .push-text{font-size:13px}
+  .driver-push .push-text strong{display:inline;font-size:13px;margin-right:4px}
+  .driver-push .btn{min-height:36px;padding:6px 12px}
+  .driver-send-panel h2{font-size:18px;margin:0 0 10px}
+  .driver-side .driver-open-panel{margin-bottom:14px}
+  .driver-open-panel h2{font-size:17px}
+  @media (max-width: 760px){
+    main.shell{padding-top:14px}
+    .driver-side{margin-top:14px}
+    .driver-history-panel{margin-top:0}
+    .request-buttons{grid-template-columns:1fr 1fr;gap:8px}
+    .request-buttons .btn{min-height:64px;font-size:16px;padding:8px}
+    .driver-send-panel{padding:12px}
+  }
+
   /* ---- Dark theme (Account menu > Dark theme) ---- */
   html[data-theme=dark]{color-scheme:dark;--ink:#e5e7eb;--muted:#94a3b8;--line:#2c3a4e;--paper:#0f1623;--panel:#1b2433;--shadow:0 12px 30px rgba(0,0,0,.35)}
   html[data-theme=dark] body{background:var(--paper)}
@@ -3314,15 +3335,11 @@ def driver_home():
     requests = driver_request_rows(user_id)
     body = """
     <div id="driver-messages">{% include 'driver_message_items' %}</div>
-    <section class="hero driver-hero">
-      <div>
-        <h1>Send Dispatch a note</h1>
-        <p>{{ profile.driver_name }} · Truck {{ profile.truck_number }} · {{ profile.depot_name }}</p>
-        <span id="dispatch-presence" class="presence-chip {{ 'on' if dispatch_online else 'off' }}">{{ 'Dispatch online' if dispatch_online else 'No dispatcher online - phone if urgent' }}</span>
-      </div>
-      <div class="inline"><button id="driver-main-menu" class="btn ghost" type="button">Main Menu</button><a class="btn ghost" href="{{ url_for('driver_profile') }}">Shift details</a></div>
+    <section class="driver-strip">
+      <div class="driver-who"><strong>{{ profile.driver_name }}</strong> · Truck {{ profile.truck_number }} · {{ profile.depot_name }} <a href="{{ url_for('driver_profile') }}">Change</a></div>
+      <span id="dispatch-presence" class="presence-chip {{ 'on' if dispatch_online else 'off' }}">{{ 'Dispatch online' if dispatch_online else 'No dispatcher online - phone if urgent' }}</span>
     </section>
-    <section class="push-card" id="driver-push" hidden>
+    <section class="push-card driver-push" id="driver-push" hidden>
       <div class="push-text" id="driver-push-text"><strong>Get replies as notifications</strong>Know when dispatch acknowledges or completes your request, even with the app closed.</div>
       <button class="btn" type="button" id="driver-push-button">Turn on</button>
     </section>
@@ -3336,9 +3353,8 @@ def driver_home():
           if (state === "off") return;
           card.hidden = false;
           if (state === "allowed" && await QD.currentSubscription()) {
-            card.classList.add("on");
-            text.innerHTML = "<strong>Notifications on</strong>You'll get a notification when dispatch replies.";
-            button.hidden = true;
+            card.hidden = true;  // already on: nothing to do, so don't take up room
+            return;
           } else if (QD.messages[state]) {
             text.innerHTML = "<strong>Notifications</strong>" + QD.messages[state];
             button.hidden = true;
@@ -3354,10 +3370,6 @@ def driver_home():
         show();
       })();
     </script>
-    <section class="panel driver-open-panel" id="driver-open-panel" {% if not top_items %}hidden{% endif %}>
-      <h2>Your requests</h2>
-      <div id="driver-open" class="driver-request-list">{% with items = top_items %}{% include 'driver_request_items' %}{% endwith %}</div>
-    </section>
     <div class="grid two driver-layout">
       <section class="panel driver-send-panel">
         <form id="request-form" method="post" action="{{ url_for('create_driver_request') }}">
@@ -3374,6 +3386,7 @@ def driver_home():
             <div class="flow-topline">
               <button id="flow-back" class="btn ghost compact" type="button">Back</button>
               <span id="flow-progress" class="chip"></span>
+              <button id="driver-main-menu" class="btn ghost compact" type="button" style="margin-left:auto;">Main menu</button>
             </div>
             <h2 id="flow-title"></h2>
             <div id="flow-question"></div>
@@ -3382,6 +3395,11 @@ def driver_home():
           </div>
           <div id="send-state" class="send-state" hidden aria-live="polite"></div>
         </form>
+      </section>
+      <div class="driver-side">
+      <section class="panel driver-open-panel" id="driver-open-panel" {% if not top_items %}hidden{% endif %}>
+        <h2>Your requests</h2>
+        <div id="driver-open" class="driver-request-list">{% with items = top_items %}{% include 'driver_request_items' %}{% endwith %}</div>
       </section>
       <section class="panel driver-history-panel">
         <details id="driver-earlier">
@@ -3392,6 +3410,7 @@ def driver_home():
           <div id="driver-earlier-list" class="driver-request-list">{% with items = earlier_items %}{% include 'driver_request_items' %}{% endwith %}</div>
         </details>
       </section>
+      </div>
     </div>
     <script>
       function escapeHtml(value) {
@@ -3532,6 +3551,7 @@ def driver_home():
         refreshVisibleFields();
         flowQuestion.innerHTML = ""; flowReview.hidden = true; flowActions.innerHTML = "";
         flowBack.textContent = step === 0 ? "All options" : "Back";
+        driverMainMenu.hidden = step === 0;  // on the first question, Back already goes to all options
         if (step >= visibleFields.length) return renderReview();
         const field = visibleFields[step];
         flowProgress.textContent = `Question ${step + 1} of ${visibleFields.length}`;

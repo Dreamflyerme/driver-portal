@@ -940,7 +940,9 @@ class DriverScreenTest(PortalTestCase):
         self.assertEqual((open_count, earlier_count), (1, 0))
         self.assertIn("is-open", data["open_html"])
         page = self.driver.get("/driver").get_data(as_text=True)
-        self.assertLess(page.index("Your requests"), page.index("What do you need?"))
+        # The buttons come first; sent requests sit below them.
+        self.assertLess(page.index("What do you need?"), page.index("Your requests"))
+        self.assertNotIn("Send Dispatch a note", page)
 
         dispatch = portal.app.test_client()
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})

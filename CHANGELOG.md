@@ -1,5 +1,13 @@
 # Change log
 
+## Driver screen: buttons first
+
+- The request buttons are now **at the top**, with no scrolling needed. On phones they're two per row.
+- The big "Send Dispatch a note" heading is gone. Name, truck and depot sit on one small line with a **Change** link (to Shift details), next to the dispatcher online/offline dot.
+- The notifications box **only shows when there's something to do** (e.g. turn them on). Once they're on, it's hidden.
+- **Your requests** and **Earlier** moved below the buttons (beside them on a PC).
+- **Main menu** moved into the question steps (from the second question on; on the first one, "All options" does the same).
+
 ## Cleaner top bar, dark theme, simpler delete
 
 - **Top bar:** just the page links (Dispatch, Admin, Feedback), a **bell** for PC notifications, and an **account menu** (your initial and name) holding your name and role, Send feedback, Change password, Dark theme and Log out.
