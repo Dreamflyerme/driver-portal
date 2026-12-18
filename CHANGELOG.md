@@ -2,6 +2,7 @@
 
 ## PC pop-ups: more reliable, and a badge on the tab
 
+- **Fixed the main cause:** the board's checks went to an address ending `/dispatch/alerts`, which some work web filters block (every check failed with "Failed to fetch"). The board now checks at its own address, `/dispatch`, which those filters already allow.
 - Each pop-up now has its own label and **stays on screen until it's clicked**. Before, a repeat (like pressing Test twice) was merged silently into the first, with no banner.
 - The sound plays even if the pop-up itself fails.
 - The board **keeps refreshing in a background tab** (every 15 seconds, and straight away when a new request arrives or you come back), instead of waiting until you click on it.

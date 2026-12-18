@@ -472,6 +472,20 @@ class PcPageAlertsTest(PortalTestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         return response.get_json()["requests"]
 
+    def test_checks_also_work_at_the_board_address(self):
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        self.send("Clandeboye")
+        response = dispatch.get("/dispatch", query_string=[("group_id", self.group["Clandeboye"])], headers={"X-Requested-With": "dispatch-check"})
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertTrue(response.get_json()["requests"])
+        page = dispatch.get("/dispatch").get_data(as_text=True)
+        self.assertIn('"X-Requested-With": "dispatch-check"', page)
+        self.assertNotIn("/dispatch/alerts?", page)
+        driver = portal.app.test_client()
+        driver.post("/login", data={"username": "demo_driver", "password": "driver123"})
+        self.assertNotEqual(driver.get("/dispatch", headers={"X-Requested-With": "dispatch-check"}).status_code, 200)
+
     def test_board_has_tab_badge_and_pause_warning(self):
         dispatch = portal.app.test_client()
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
@@ -517,7 +531,7 @@ class PcPageAlertsTest(PortalTestCase):
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
         page = dispatch.get("/dispatch").get_data(as_text=True)
         self.assertIn('id="pc-push"', page)
-        self.assertIn("/dispatch/alerts", page)
+        self.assertIn('"X-Requested-With": "dispatch-check"', page)
 
 class DriverMessagesTest(PortalTestCase):
     """Dispatch can send a driver a message that stays up until they tap Got it."""

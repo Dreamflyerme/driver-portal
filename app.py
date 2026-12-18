@@ -3948,11 +3948,17 @@ def dispatch_access_decision(user_id, action):
 @app.route("/dispatch/alerts")
 @roles_required("dispatch", "admin")
 def dispatch_alerts():
+    return dispatch_alerts_response()
+
+
+def dispatch_alerts_response():
     """New requests for the PC board's page notifications.
 
-    The open board asks this every few seconds, so it is kept small and quick.
+    The open board asks for this every few seconds, so it is kept small and quick.
     Same rule as phone notifications: requests in the chosen regions, plus any
-    request that has no region.
+    request that has no region. The board asks at its own address (/dispatch with a
+    "dispatch-check" header), because some work web filters block addresses with
+    words like "alerts" in them.
     """
     wanted = set(request.args.getlist("group_id"))
     record_dispatch_presence(current_user()["id"], "alerts", wanted)
@@ -3979,6 +3985,8 @@ def dispatch_alerts():
 @app.route("/dispatch")
 @roles_required("dispatch", "admin")
 def dispatch_dashboard():
+    if request.headers.get("X-Requested-With") == "dispatch-check":
+        return dispatch_alerts_response()
     user = current_user()
     desk = active_desk()
     profile_id = request.args.get("profile_id", "")
@@ -4343,7 +4351,8 @@ def dispatch_dashboard():
 
         async function fetchAlerts(current) {
           const query = current.groups.map((id) => "group_id=" + encodeURIComponent(id)).join("&");
-          const response = await fetch("{{ url_for('dispatch_alerts') }}?" + query, {cache: "no-store", headers: {"X-Requested-With": "fetch"}});
+          // Asks at the board's own address: some work filters block addresses containing "alerts".
+          const response = await fetch("{{ url_for('dispatch_dashboard') }}?" + query, {cache: "no-store", headers: {"X-Requested-With": "dispatch-check"}});
           if (!response.ok) throw new Error("check failed (" + response.status + ")");
           return (await response.json()).requests || [];
         }
@@ -4369,6 +4378,7 @@ def dispatch_dashboard():
           checking = true;
           try {
             const alerts = await fetchAlerts(current);
+            if (check.lastError) { log("Checks working again"); check.lastError = null; }
             const now = Date.now();
             last.textContent = "Last checked " + new Date(now).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) + " (every few seconds)";
             last.hidden = false;
@@ -4389,7 +4399,11 @@ def dispatch_dashboard():
             }
           } catch (error) {
             // Network blip or the server waking up: try again on the next tick.
-            log("Check failed: " + (error && error.message || error));
+            const message = (error && error.message) || String(error);
+            if (message !== check.lastError) log("Check failed: " + message + (/fetch/i.test(message) ? " (blocked or no connection)" : ""));
+            else check.repeats = (check.repeats || 0) + 1;
+            check.lastError = message;
+            return;
           } finally {
             checking = false;
           }
