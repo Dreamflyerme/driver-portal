@@ -214,18 +214,18 @@ class DriverPortalSmokeTest(PortalTestCase):
         acknowledged = portal.query_one("SELECT status FROM driver_requests WHERE id = ?", (request_row["id"],))
         self.assertEqual(acknowledged["status"], "acknowledged")
         self.client.post(
-            f"/dispatch/request/{request_row['id']}/delete",
-            follow_redirects=True,
-        )
-        still_there = portal.query_one("SELECT id FROM driver_requests WHERE id = ?", (request_row["id"],))
-        self.assertIsNotNone(still_there)
-        self.client.post(
             f"/dispatch/request/{request_row['id']}/complete",
             data={"comment": "Done"},
             follow_redirects=True,
         )
         completed = portal.query_one("SELECT status FROM driver_requests WHERE id = ?", (request_row["id"],))
         self.assertEqual(completed["status"], "done")
+        # Done can go back to Acknowledged (not only to New).
+        self.assertIn('title="Back to Acknowledged"', self.client.get("/dispatch?view=full").get_data(as_text=True))
+        self.client.post(f"/dispatch/request/{request_row['id']}/restore-acknowledged")
+        restored = portal.query_one("SELECT status, completed_at FROM driver_requests WHERE id = ?", (request_row["id"],))
+        self.assertEqual(restored["status"], "acknowledged")
+        self.assertIsNone(restored["completed_at"])
         self.client.post(
             "/dispatch/requests/delete-done",
             data={"request_id": str(request_row["id"])},
@@ -233,7 +233,6 @@ class DriverPortalSmokeTest(PortalTestCase):
         )
         deleted = portal.query_one("SELECT id FROM driver_requests WHERE id = ?", (request_row["id"],))
         self.assertIsNone(deleted)
-
 
 
 class PhoneAppTest(PortalTestCase):
@@ -500,6 +499,22 @@ class PcPageAlertsTest(PortalTestCase):
         refreshed = dispatch.get("/dispatch", headers={"X-Requested-With": "dispatch-refresh"}).get_data(as_text=True)
         self.assertIn('id="pc-alert-data"', refreshed)
         self.assertIn("Clandeboye", refreshed.split('id="pc-alert-data">', 1)[1].split("</script>", 1)[0])
+
+    def test_any_request_can_be_deleted_and_top_bar_is_tidy(self):
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        page = dispatch.get("/dispatch").get_data(as_text=True)
+        self.assertIn('class="menu account-menu"', page)
+        self.assertIn('id="theme-toggle"', page)
+        self.assertIn('id="bell-menu"', page)
+        self.assertNotIn('<span class="chip">Demo Dispatch', page)  # name/role chip is now the account menu
+        self.send("Clandeboye")
+        self.send("Clandeboye")
+        first, second = [row["id"] for row in portal.query_all("SELECT id FROM driver_requests WHERE status = 'new' ORDER BY id DESC LIMIT 2")]
+        dispatch.post(f"/dispatch/request/{first}/delete")  # still New: deleted straight away
+        self.assertIsNone(portal.query_one("SELECT id FROM driver_requests WHERE id = ?", (first,)))
+        dispatch.post("/dispatch/requests/delete-done", data={"request_id": str(second)})
+        self.assertIsNone(portal.query_one("SELECT id FROM driver_requests WHERE id = ?", (second,)))
 
     def test_board_has_tab_badge_and_pause_warning(self):
         dispatch = portal.app.test_client()

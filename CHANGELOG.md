@@ -1,8 +1,17 @@
 # Change log
 
+## Cleaner top bar, dark theme, simpler delete
+
+- **Top bar:** just the page links (Dispatch, Admin, Feedback), a **bell** for PC notifications, and an **account menu** (your initial and name) holding your name and role, Send feedback, Change password, Dark theme and Log out.
+- **PC notifications** settings moved from the big card on the board into the bell drop-down. The bell's dot is green when they're on, and red when a new request has arrived.
+- **Board toolbar** (Active only / Full list / Showing / Select / Message a driver / Drivers on now) is smaller and less bold.
+- **Dark theme:** account menu > Dark theme. It's saved on each device, so a PC and a phone can differ.
+- **Delete any request**, whatever its status: from the ⋯ menu, or tick several with **Select**. It no longer has to be Done first.
+- **Done can go back to Acknowledged:** on a Done request, the **A** button now means "Back to Acknowledged" (no message is sent to the driver). **N** still puts it back to New.
+
 ## PC pop-ups: more reliable, and a badge on the tab
 
-- **Choose how long pop-ups stay on screen:** 5, 10 (the default), 30 seconds, 1 minute, or until clicked. The setting is on the PC notifications card and saved on that computer.
+- **Choose how long pop-ups stay on screen:** 5, 10 (the default), 30 seconds, 1 minute, or until clicked. The setting is in the PC notifications drop-down (the bell) and saved on that computer.
 - The tab title now shows **⚠** with the count when a new request arrives, e.g. "(2) ⚠ New request".
 - The troubleshooting log has been removed from the card (its notes now go to the browser console, F12, for whoever is fixing things).
 - **Pop-ups now ride inside the board's own refresh.** Some work PCs block every other request from the page, even at the same address, so the separate checks never got through. The regions you chose travel in a small cookie. The log shows "notifications version 6".

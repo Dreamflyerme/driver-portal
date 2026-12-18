@@ -1444,6 +1444,8 @@ BASE_TEMPLATE = """
     };
     return {key, isPhone, isIOS, standalone, state, subscribe, relink, currentSubscription, messages, explain, describe};
   })();
+  // Dark theme is chosen per device (account menu) and applied before the page draws.
+  try { if (localStorage.getItem("qd-theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (_) {}
   </script>
   <style>
     :root {
@@ -2289,6 +2291,177 @@ BASE_TEMPLATE = """
   .feedback-item.new{border-left:4px solid #2563eb}
   .feedback-item .feedback-message{white-space:pre-wrap;margin:8px 0}
   .brand{display:flex;align-items:center}.dispatch-tools form.inline{gap:8px}.compact-record[style*="display: none"]{display:none!important}
+
+  /* ---- Top bar: page links, notifications bell, account menu ---- */
+  .topbar-inner{min-height:56px}
+  .nav{gap:4px;flex-wrap:nowrap}
+  .nav a.nav-link{border:0;background:none;padding:7px 11px;border-radius:8px;color:var(--muted);font-weight:600;font-size:14px}
+  .nav a.nav-link:hover{background:rgba(100,116,139,.12);color:var(--ink)}
+  .nav a.nav-link.here{color:var(--ink);background:rgba(37,99,235,.10)}
+  details.menu{position:relative}
+  details.menu > summary{list-style:none}
+  details.menu > summary::-webkit-details-marker{display:none}
+  .menu-button{display:inline-flex;align-items:center;gap:8px;cursor:pointer;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;padding:4px 10px 4px 4px;font-size:14px;font-weight:600;user-select:none}
+  .menu-button:hover{border-color:#94a3b8}
+  .menu-button.icon-only{position:relative;padding:0;width:36px;height:36px;justify-content:center;color:var(--muted)}
+  .avatar{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--blue);color:#fff;font-size:13px;font-weight:700}
+  .account-name{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .caret{font-size:10px;color:var(--muted)}
+  .menu-panel{position:absolute;right:0;top:calc(100% + 8px);z-index:200;min-width:220px;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 40px rgba(15,23,42,.18);padding:6px}
+  .menu-panel > a,.menu-panel > button{display:flex;align-items:center;justify-content:space-between;width:100%;border:0;background:none;color:var(--ink);text-decoration:none;font:inherit;font-size:14px;padding:9px 10px;border-radius:8px;cursor:pointer;text-align:left}
+  .menu-panel > a:hover,.menu-panel > button:hover{background:rgba(100,116,139,.12)}
+  .menu-head{padding:8px 10px 10px;border-bottom:1px solid var(--line);margin-bottom:4px;display:flex;flex-direction:column;gap:2px}
+  .menu-head span{font-size:13px;color:var(--muted)}
+  .switch{position:relative;width:34px;height:20px;border-radius:999px;background:#cbd5e1;flex:none;transition:background .15s}
+  .switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
+  .theme-toggle.on .switch{background:var(--blue)}
+  .theme-toggle.on .switch::after{left:16px}
+  .bell-dot{position:absolute;top:7px;right:8px;width:8px;height:8px;border-radius:50%;background:#94a3b8;border:2px solid var(--panel)}
+  .bell-menu.on .bell-dot{background:#16a34a}
+  .bell-menu.on .menu-button{color:var(--ink)}
+  .bell-menu[data-unread]:not([data-unread=""]) .bell-dot{background:#dc2626}
+  .bell-panel{width:340px;padding:14px}
+  .bell-panel .push-card{display:flex;flex-wrap:wrap;gap:8px;border:0;background:none;padding:0;margin:0;box-shadow:none}
+  .bell-panel .push-card .push-text{flex-basis:100%;min-width:0}
+  .bell-panel .push-card .btn{min-height:34px;padding:6px 12px;font-weight:600;font-size:14px}
+  .bell-panel .pc-push-stay{margin-top:4px}
+  @media (max-width: 700px){
+    .account-name,.caret{display:none}
+    .topbar-inner{flex-direction:row;align-items:center;padding:8px 0;min-height:52px}
+    .brand img{height:28px!important}
+    .menu-button{padding:4px}
+    .nav a.nav-link{padding:6px 8px;font-size:13px}
+  }
+
+  /* ---- Board toolbar: smaller and lighter ---- */
+  .dispatch-tools{padding:6px 8px;box-shadow:none;margin-bottom:10px}
+  .dispatch-tools .btn,.dispatch-tools summary.btn{min-height:32px;padding:4px 11px;font-size:14px;font-weight:500}
+  .dispatch-tools summary.btn strong{font-weight:600}
+  .dispatch-tools .segmented{padding:3px;gap:2px}
+  .dispatch-tools .segmented a{padding:4px 10px;font-size:13px;font-weight:500}
+  .dispatch-tools .segmented a.active{font-weight:600}
+  .dispatch-tools .live-indicator{font-weight:500}
+
+  /* ---- Dark theme (Account menu > Dark theme) ---- */
+  html[data-theme=dark]{color-scheme:dark;--ink:#e5e7eb;--muted:#94a3b8;--line:#2c3a4e;--paper:#0f1623;--panel:#1b2433;--shadow:0 12px 30px rgba(0,0,0,.35)}
+  html[data-theme=dark] body{background:var(--paper)}
+  html[data-theme=dark] .topbar{background:rgba(17,24,39,.9)}
+  html[data-theme=dark] .modal-backdrop{background:rgba(0,0,0,.6)}
+  html[data-theme=dark] .switch{background:#475569}
+  html[data-theme=dark] .menu-button:hover{border-color:#475569}
+  html[data-theme=dark] a{color:inherit}
+  html[data-theme=dark] .live-indicator{color:#86efac}
+  html[data-theme=dark] .dispatch-table th{background:#0b1220;color:#cbd5e1}
+  html[data-theme=dark] .segmented a.active{background:#e5e7eb;color:#0f172a}
+  @media (max-width: 820px){html[data-theme=dark] .dispatch-table .c-truck{color:#cbd5e1}}
+  @media (max-width: 820px){html[data-theme=dark] .dispatch-table .c-depot{color:#cbd5e1}}
+  @media (max-width: 820px){html[data-theme=dark] .dispatch-table .c-age{color:#cbd5e1}}
+  @media (max-width: 820px){html[data-theme=dark] .m-status{background:#1b2433}}
+  html[data-theme=dark] body{background:linear-gradient(180deg, #111827 0, rgba(238, 246, 255, 0) 280px),
+        var(--paper)}
+  html[data-theme=dark] .nav a,html[data-theme=dark] .chip{background:#1b2433}
+  html[data-theme=dark] input,html[data-theme=dark] select,html[data-theme=dark] textarea{border:1px solid #3a4659;background:#1b2433}
+  html[data-theme=dark] .btn.ghost{background:#1b2433}
+  html[data-theme=dark] .status.new{background:#1c3557;color:#93c5fd}
+  html[data-theme=dark] .status.acknowledged{background:#3a3018;color:#fcd34d}
+  html[data-theme=dark] .status.done{background:#17362a;color:#86efac}
+  html[data-theme=dark] .item{background:#1b2433}
+  html[data-theme=dark] .flash{border:1px solid #2b4a75;background:#172a46;color:#bfdbfe}
+  html[data-theme=dark] .dispatch-tools{background:#1b2433}
+  html[data-theme=dark] .segmented{background:#2a3547}
+  html[data-theme=dark] .dispatch-table .row-new{background:#3a1f24}
+  html[data-theme=dark] .dispatch-table .row-acknowledged{background:#3a3018}
+  html[data-theme=dark] .dispatch-table .row-done{background:#17362a}
+  html[data-theme=dark] .live-indicator{background:#14302a;border:1px solid #1f5a44}
+  html[data-theme=dark] .queue-pill{background:#1c3557;color:#93c5fd}
+  html[data-theme=dark] .context-menu{background:#1b2433}
+  html[data-theme=dark] .modal{background:#1b2433}
+  html[data-theme=dark] .admin-tabs a{background:#1b2433}
+  html[data-theme=dark] .admin-section > summary::after{background:#1b2433}
+  html[data-theme=dark] .choice-tile{background:#151d2a}
+  html[data-theme=dark] .comment{border-left:3px solid #2b4a75}
+  html[data-theme=dark] .driver-answer{border:2px solid #3a4659;background:#1b2433}
+  html[data-theme=dark] .driver-answer:active,html[data-theme=dark] .driver-answer.selected{background:#172a46}
+  html[data-theme=dark] .review-card{background:#151d2a}
+  html[data-theme=dark] .success-mark{background:#17362a;color:#86efac}
+  html[data-theme=dark] .error-message{background:#3a1f24;color:#fca5a5}
+  html[data-theme=dark] .preview-phone{background:#151d2a}
+  html[data-theme=dark] .preview-question{background:#1b2433}
+  html[data-theme=dark] .compact-record{background:#1b2433}
+  html[data-theme=dark] .compact-record > summary:hover{background:#151d2a}
+  html[data-theme=dark] .compact-record[open] > summary{background:#151d2a}
+  html[data-theme=dark] .status-badge{background:#2a3547;color:#cbd5e1}
+  html[data-theme=dark] .status-badge.active{background:#17362a;color:#86efac}
+  html[data-theme=dark] .status-badge.pending{background:#3a3018;color:#fcd34d}
+  html[data-theme=dark] .status-badge.inactive{background:#3a1f24;color:#fca5a5}
+  html[data-theme=dark] .app-notice{background:#172a46;border:1px solid #2b4a75;color:#bfdbfe}
+  html[data-theme=dark] .login-notice{background:#172a46;border:1px solid #2b4a75;color:#bfdbfe}
+  html[data-theme=dark] .tab-count{background:#2a3547;color:#cbd5e1}
+  html[data-theme=dark] .tab-count.warn{background:#3a3018;color:#fcd34d}
+  html[data-theme=dark] .icon-btn{background:#1b2433}
+  html[data-theme=dark] .icon-btn:hover:not(:disabled){background:#151d2a}
+  html[data-theme=dark] .tile-row{background:#1b2433}
+  html[data-theme=dark] .vis-toggle{background:#151d2a}
+  html[data-theme=dark] .vis-toggle .knob::after{background:#1b2433}
+  html[data-theme=dark] .vis-toggle.on{color:#86efac;background:#14302a;border-color:#1f5a44}
+  html[data-theme=dark] .seg{background:#151d2a}
+  html[data-theme=dark] .seg button.on{background:#1b2433}
+  html[data-theme=dark] .access-panel{border-color:#5a3d22;background:#2c2219}
+  html[data-theme=dark] .swatch.custom{background:#151d2a}
+  html[data-theme=dark] .q-empty{border:1px dashed #3a4659}
+  html[data-theme=dark] .q-card{background:#1b2433}
+  html[data-theme=dark] .q-card.open{border-color:#2b4a75}
+  html[data-theme=dark] .q-num{background:#172a46}
+  html[data-theme=dark] .q-body{background:#151d2a}
+  html[data-theme=dark] .q-warn{background:#3a3018;color:#fcd34d}
+  html[data-theme=dark] .branch{border-left:3px solid #2b4a75}
+  html[data-theme=dark] .chip-btn{border:1px dashed #2b4a75;background:#1b2433}
+  html[data-theme=dark] .chip-btn:hover{background:#172a46}
+  html[data-theme=dark] .receipt-card:has(input:checked){background:#172a46}
+  html[data-theme=dark] .phone-preview{background:#151d2a}
+  html[data-theme=dark] .p-back{background:#1b2433}
+  html[data-theme=dark] .p-ans{border:2px solid #3a4659;background:#1b2433}
+  html[data-theme=dark] .p-ans.on{background:#172a46}
+  html[data-theme=dark] .p-skip{background:#1b2433}
+  html[data-theme=dark] .p-review{background:#1b2433}
+  html[data-theme=dark] .p-note{border:1px solid #3a4659}
+  html[data-theme=dark] .save-bar.dirty{background:#332a14;border-top-color:#6b5520}
+  html[data-theme=dark] .save-bar.dirty .save-state{color:#fcd34d}
+  html[data-theme=dark] .pending-link{background:#36261a;border:1px solid #5a3d22}
+  html[data-theme=dark] .depot-people-group{background:#1b2433}
+  html[data-theme=dark] .install-banner{background:#1b2433;border:1px solid #2b4a75}
+  html[data-theme=dark] .push-card{background:#1b2433}
+  html[data-theme=dark] .pc-push-warn{background:#3a3018;border:1px solid #6b5520;color:#fde68a}
+  html[data-theme=dark] .pc-push-warn code{background:#1b2433}
+  html[data-theme=dark] .push-card.on{border-color:#1f5a44;background:#14302a}
+  html[data-theme=dark] .region-tile{border:2px solid #3a4659;background:#1b2433}
+  html[data-theme=dark] .region-tile:has(input:checked){background:#172a46}
+  html[data-theme=dark] .row-more{background:#1b2433}
+  html[data-theme=dark] .driver-message{background:#3a3018}
+  html[data-theme=dark] .driver-message .dm-head{color:#fcd34d}
+  html[data-theme=dark] .driver-message .dm-body{color:#e5e7eb}
+  html[data-theme=dark] .driver-message .dm-meta{color:#fcd34d}
+  html[data-theme=dark] .driver-request{border:1px solid var(--line,#2c3a4e);background:#1b2433}
+  html[data-theme=dark] .driver-request .dr-reply{background:#151d2a}
+  html[data-theme=dark] .driver-past-message{background:#332a14}
+  html[data-theme=dark] .filter-drop{background:#1b2433;border:1px solid var(--line,#2c3a4e)}
+  html[data-theme=dark] .filter-drop-foot{border-top:1px solid var(--line,#2c3a4e)}
+  html[data-theme=dark] .presence-chip.on{background:#17362a;color:#86efac}
+  html[data-theme=dark] .presence-chip.off{background:#151d2a}
+  html[data-theme=dark] .access-strip{background:#172a46;border:1px solid #2b4a75}
+  html[data-theme=dark] .pick-filter{border:1px solid #3a4659}
+  html[data-theme=dark] .pick-filter button{background:#1b2433;color:#cbd5e1}
+  html[data-theme=dark] .pick-filter button+button{border-left:1px solid #3a4659}
+  html[data-theme=dark] .pick-filter b{background:#2a3547;color:#e5e7eb}
+  html[data-theme=dark] .driver-pick{border:1px solid #3a4659;background:#1b2433}
+  html[data-theme=dark] .pick-group{background:#151d2a;border-bottom:1px solid #2c3a4e}
+  html[data-theme=dark] .pick-row:hover{background:#151d2a}
+  html[data-theme=dark] .pick-row.picked{background:#172a46}
+  html[data-theme=dark] .pick-name{color:#e5e7eb}
+  html[data-theme=dark] .pick-warning{background:#3a3018;color:#fcd34d}
+  html[data-theme=dark] .roster th{border-bottom:1px solid #2c3a4e}
+  html[data-theme=dark] .feedback-kinds label{border:1px solid var(--line,#3a4659)}
+  html[data-theme=dark] .feedback-kinds label:has(input:checked){background:#172a46;color:#93c5fd}
 </style>
 </head>
 <body>
@@ -2297,17 +2470,61 @@ BASE_TEMPLATE = """
       <div class="brand"><img src="{{ url_for('static', filename='quickdispatch-icon.svg') }}" alt="" style="height:34px;vertical-align:middle;margin-right:10px;">QuickDispatch</div>
       <nav class="nav">
         {% if user %}
-          <span class="chip">{{ user.display_name }} · {{ user.role|title }}</span>
-          {% if user.role == 'driver' %}<a href="{{ url_for('driver_home') }}">Driver</a>{% endif %}
-          {% if user.role in ['dispatch', 'admin'] %}<a href="{{ url_for('dispatch_dashboard') }}">Dispatch</a>{% endif %}
-          {% if user.role == 'depot' %}<a href="{{ url_for('depot_access_dashboard') }}">Depot people</a>{% endif %}
-          {% if user.role == 'admin' %}<a href="{{ url_for('admin_dashboard') }}">Admin</a><a href="{{ url_for('admin_feedback') }}">Feedback{% if new_feedback %} <span class="count-dot">{{ new_feedback }}</span>{% endif %}</a>{% else %}<a href="{{ url_for('send_feedback', **{'from': request.path}) }}">Feedback</a>{% endif %}
-          <a href="{{ url_for('change_password') }}">Change password</a>
-          <a href="{{ url_for('logout') }}">Logout</a>
+          {% set here = request.endpoint or '' %}
+          {% if user.role == 'driver' %}<a class="nav-link{% if here.startswith('driver') %} here{% endif %}" href="{{ url_for('driver_home') }}">Driver</a>{% endif %}
+          {% if user.role in ['dispatch', 'admin'] %}<a class="nav-link{% if here.startswith('dispatch') %} here{% endif %}" href="{{ url_for('dispatch_dashboard') }}">Dispatch</a>{% endif %}
+          {% if user.role == 'depot' %}<a class="nav-link{% if here.startswith('depot') %} here{% endif %}" href="{{ url_for('depot_access_dashboard') }}">Depot people</a>{% endif %}
+          {% if user.role == 'admin' %}
+            <a class="nav-link{% if here.startswith('admin') and here != 'admin_feedback' %} here{% endif %}" href="{{ url_for('admin_dashboard') }}">Admin</a>
+            <a class="nav-link{% if here == 'admin_feedback' %} here{% endif %}" href="{{ url_for('admin_feedback') }}">Feedback{% if new_feedback %} <span class="count-dot">{{ new_feedback }}</span>{% endif %}</a>
+          {% endif %}
+          {# PC notifications: the board moves its settings into this drop-down. #}
+          <details class="menu bell-menu pc-only" id="bell-menu" hidden>
+            <summary class="menu-button icon-only" title="PC notifications" aria-label="PC notifications">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+              <span class="bell-dot"></span>
+            </summary>
+            <div class="menu-panel bell-panel" id="bell-panel"></div>
+          </details>
+          <details class="menu account-menu">
+            <summary class="menu-button" title="Your account">
+              <span class="avatar">{{ (user.display_name or '?')[:1]|upper }}</span><span class="account-name">{{ user.display_name }}</span><span class="caret">&#9662;</span>
+            </summary>
+            <div class="menu-panel">
+              <div class="menu-head"><strong>{{ user.display_name }}</strong><span>{{ {'dispatch': 'Dispatcher', 'depot': 'Depot access', 'driver': 'Driver', 'admin': 'Admin'}.get(user.role, user.role|title) }}</span></div>
+              {% if user.role != 'admin' %}<a href="{{ url_for('send_feedback', **{'from': request.path}) }}">Send feedback</a>{% endif %}
+              <a href="{{ url_for('change_password') }}">Change password</a>
+              <button type="button" class="theme-toggle" id="theme-toggle">Dark theme <span class="switch" aria-hidden="true"></span></button>
+              <a href="{{ url_for('logout') }}">Log out</a>
+            </div>
+          </details>
         {% endif %}
       </nav>
     </div>
   </header>
+  <script>
+    (function () {
+      // Drop-down menus in the top bar: one open at a time, close on a click elsewhere or Esc.
+      const menus = () => [...document.querySelectorAll("details.menu")];
+      document.addEventListener("click", (event) => {
+        menus().forEach((menu) => { if (menu.open && !menu.contains(event.target)) menu.open = false; });
+      });
+      document.addEventListener("keydown", (event) => { if (event.key === "Escape") menus().forEach((menu) => { menu.open = false; }); });
+      document.addEventListener("toggle", (event) => {
+        if (event.target.matches && event.target.matches("details.menu") && event.target.open) menus().forEach((menu) => { if (menu !== event.target) menu.open = false; });
+      }, true);
+      const toggle = document.getElementById("theme-toggle");
+      if (!toggle) return;
+      const paint = () => toggle.classList.toggle("on", document.documentElement.dataset.theme === "dark");
+      toggle.addEventListener("click", () => {
+        const dark = document.documentElement.dataset.theme !== "dark";
+        if (dark) document.documentElement.dataset.theme = "dark"; else delete document.documentElement.dataset.theme;
+        try { localStorage.setItem("qd-theme", dark ? "dark" : "light"); } catch (_) {}
+        paint();
+      });
+      paint();
+    })();
+  </script>
   <main class="shell">
     {% set messages = get_flashed_messages() %}
     {% if messages %}
@@ -4111,9 +4328,7 @@ def dispatch_dashboard():
               <tr class="dispatch-row {{ item.row_class }}" data-request-id="{{ item.id }}" data-request-status="{{ item.status }}" data-request-title="#{{ item.id }} - {{ item.request_type_label }}" data-driver-id="{{ item.driver_user_id or '' }}" data-driver-name="{{ item.driver_name }}">
                 <td class="c-age"><strong>{{ item.age }}</strong></td>
                 <td class="select-cell c-select">
-                  {% if item.status == 'done' %}
-                    <input form="bulk-delete-done-form" class="done-select" type="checkbox" name="request_id" value="{{ item.id }}" aria-label="Select done request {{ item.id }}">
-                  {% endif %}
+                  <input form="bulk-delete-done-form" class="done-select" type="checkbox" name="request_id" value="{{ item.id }}" aria-label="Select request {{ item.id }}">
                 </td>
                 <td class="c-time">{{ item.created_at.replace('T', ' ').replace('Z', '') }}</td>
                 <td class="c-queue"><span class="queue-pill">{{ item.dispatcher_group_name or 'Unassigned' }}</span></td>
@@ -4141,9 +4356,15 @@ def dispatch_dashboard():
                     <form method="post" action="{{ url_for('reset_request', request_id=item.id) }}">
                       <button class="action-pill n" title="Restore to new" {% if item.status == 'new' %}disabled{% endif %}>N<span class="pill-text">ew</span></button>
                     </form>
+                    {% if item.status == 'done' %}
+                    <form method="post" action="{{ url_for('restore_acknowledged', request_id=item.id) }}">
+                      <button class="action-pill a" title="Back to Acknowledged">A<span class="pill-text">cknowledged</span></button>
+                    </form>
+                    {% else %}
                     <form method="post" action="{{ url_for('acknowledge_request', request_id=item.id) }}">
                       <button class="action-pill a" title="Acknowledge driver" {% if not item.can_acknowledge %}disabled{% endif %}>A<span class="pill-text">cknowledge</span></button>
                     </form>
+                    {% endif %}
                     <form method="post" action="{{ url_for('complete_request', request_id=item.id) }}">
                       <button class="action-pill d" title="Complete or clear" {% if not item.can_complete %}disabled{% endif %}>D<span class="pill-text">one</span></button>
                     </form>
@@ -4218,6 +4439,12 @@ def dispatch_dashboard():
       // even in a background tab, and shows a normal Windows pop-up.
       (function () {
         if (QD.isPhone) return;
+        // The settings live in the bell drop-down in the top bar, not on the page.
+        const bellMenu = document.getElementById("bell-menu");
+        if (bellMenu) {
+          document.getElementById("bell-panel").appendChild(document.getElementById("pc-push"));
+          bellMenu.hidden = false;
+        }
         const STORE = "qd-pc-alerts", SEEN = "qd-pc-alerts-seen";
         const HOURS = {{ desk_hours }};
         const text = document.getElementById("pc-push-text");
@@ -4347,6 +4574,7 @@ def dispatch_dashboard():
         }
         function showCount() {
           document.title = unread ? "(" + unread + ") \u26a0 New request - " + baseTitle : baseTitle;
+          if (bellMenu) bellMenu.dataset.unread = unread ? String(unread) : "";
           setBadge(unread);
         }
         // Clear the count once someone is actually looking at the board (clicked into it, or it has focus).
@@ -4475,22 +4703,26 @@ def dispatch_dashboard():
           }
           if (Notification.permission === "denied") {
             text.innerHTML = "<strong>PC notifications: off</strong>Notifications are blocked for this site. Click the icon at the left of the address bar, allow Notifications, then reload.";
-            on.hidden = off.hidden = test.hidden = true; return;
+            on.hidden = off.hidden = test.hidden = true;
+            if (bellMenu) bellMenu.classList.remove("on");
+            return;
           }
           if (current) {
             const until = new Date(current.until).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
             text.innerHTML = "<strong>PC notifications: on</strong>" + escape(current.names.join(", ")) + " - until " + escape(until) + (current.sound ? " - with sound" : "") + ". Keep this board open in a tab.";
             on.hidden = true; off.hidden = false; test.hidden = false;
             stayWrap.hidden = false;
+            if (bellMenu) bellMenu.classList.add("on");
           } else {
             text.innerHTML = "<strong>PC notifications: off</strong>Get a pop-up on this computer when a new request arrives.";
             on.hidden = false; off.hidden = true; test.hidden = true;
             last.hidden = true; stayWrap.hidden = true;
+            if (bellMenu) bellMenu.classList.remove("on");
           }
           showPause();
         }
 
-        on.addEventListener("click", () => { note.textContent = ""; unlockSound(); modal.style.display = "flex"; });
+        on.addEventListener("click", () => { if (bellMenu) bellMenu.open = false; note.textContent = ""; unlockSound(); modal.style.display = "flex"; });
         document.getElementById("pc-push-cancel").addEventListener("click", () => { modal.style.display = "none"; });
         document.getElementById("pc-push-confirm").addEventListener("click", async () => {
           const boxes = [...document.querySelectorAll("#pc-push-regions input:checked")];
@@ -4606,13 +4838,13 @@ def dispatch_dashboard():
             </div>
           </div>
         </details>
-        <button id="multi-select-toggle" class="btn ghost compact" type="button" title="Tick Done requests to delete them">Select done</button>
+        <button id="multi-select-toggle" class="btn ghost compact" type="button" title="Tick requests to delete them">Select</button>
         <a class="btn compact" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
         <a class="btn ghost compact" href="{{ url_for('dispatch_drivers') }}" title="Who's on the app now, and who'll get a notification"><span class="reach-dot app"></span>Drivers on now: {{ drivers_on }}</a>
         <span class="live-indicator" id="dispatch-live-status">Live</span>
       </div>
-      <form id="bulk-delete-done-form" class="bulk-delete-tools" method="post" action="{{ url_for('bulk_delete_done_requests') }}" onsubmit="return confirm('Delete selected Done requests? This will remove their comments too.');">
-        <button id="bulk-delete-done-button" class="btn red compact" type="submit" disabled>Delete selected Done</button>
+      <form id="bulk-delete-done-form" class="bulk-delete-tools" method="post" action="{{ url_for('bulk_delete_done_requests') }}" onsubmit="return confirm('Delete the selected requests? This will remove their comments too.');">
+        <button id="bulk-delete-done-button" class="btn red compact" type="submit" disabled>Delete selected</button>
         <button id="multi-select-cancel" class="btn ghost compact" type="button">Cancel</button>
       </form>
     </section>
@@ -4653,8 +4885,8 @@ def dispatch_dashboard():
         </div>
         <button class="btn full" type="submit">Move request</button>
       </form>
-      <form id="queue-menu-delete-form" method="post" style="margin-top: 8px;" onsubmit="return confirm('Delete this Done request? This will remove its comments too.');">
-        <button id="queue-menu-delete-button" class="btn red full" type="submit">Delete Done request</button>
+      <form id="queue-menu-delete-form" method="post" style="margin-top: 8px;" onsubmit="return confirm('Delete this request? This will remove its comments too.');">
+        <button id="queue-menu-delete-button" class="btn red full" type="submit">Delete request</button>
       </form>
     </div>
     <div class="modal-backdrop" id="message-modal">
@@ -4733,12 +4965,12 @@ def dispatch_dashboard():
         if (!bulkDeleteDoneButton) return;
         const count = selectedDoneCount();
         bulkDeleteDoneButton.disabled = count === 0;
-        bulkDeleteDoneButton.textContent = count ? `Delete selected Done (${count})` : "Delete selected Done";
+        bulkDeleteDoneButton.textContent = count ? `Delete selected (${count})` : "Delete selected";
       }
       function setMultiSelectMode(active) {
         document.body.classList.toggle("multi-select-active", active);
         if (multiSelectToggle) {
-          multiSelectToggle.textContent = active ? "Selecting done…" : "Select done";
+          multiSelectToggle.textContent = active ? "Selecting…" : "Select";
           multiSelectToggle.classList.toggle("secondary", active);
         }
         if (!active) {
@@ -4770,9 +5002,6 @@ def dispatch_dashboard():
         const messageButton = document.getElementById("queue-menu-message");
         messageButton.disabled = !row.dataset.driverId;
         messageButton.textContent = row.dataset.driverId ? `Message ${row.dataset.driverName}` : "Driver account removed";
-        const canDelete = row.dataset.requestStatus === "done";
-        queueMenuDeleteButton.disabled = !canDelete;
-        queueMenuDeleteButton.textContent = canDelete ? "Delete Done request" : "Delete only available for Done";
         queueMenu.style.display = "block";
         const maxLeft = window.innerWidth - queueMenu.offsetWidth - 12;
         const maxTop = window.innerHeight - queueMenu.offsetHeight - 12;
@@ -5147,12 +5376,10 @@ def add_dispatch_note(request_id):
 @app.route("/dispatch/request/<int:request_id>/delete", methods=["POST"])
 @roles_required("dispatch", "admin")
 def delete_done_request(request_id):
+    """Delete a request, whatever its status (it used to have to be Done first)."""
     item = query_one("SELECT id, status FROM driver_requests WHERE id = ?", (request_id,))
     if not item:
         abort(404)
-    if item["status"] != "done":
-        flash("Only Done requests can be deleted.")
-        return redirect(request.referrer or url_for("dispatch_dashboard"))
     execute("DELETE FROM driver_requests WHERE id = ?", (request_id,))
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
@@ -5166,26 +5393,11 @@ def bulk_delete_done_requests():
         if value.isdigit()
     ]
     if not request_ids:
-        flash("Select one or more Done requests to delete.")
+        flash("Select one or more requests to delete.")
         return redirect(request.referrer or url_for("dispatch_dashboard"))
     placeholders = ",".join("?" for _ in request_ids)
-    with closing(get_db()) as db:
-        rows = db.execute(
-            f"""
-            SELECT id
-            FROM driver_requests
-            WHERE status = 'done' AND id IN ({placeholders})
-            """,
-            request_ids,
-        ).fetchall()
-        done_ids = [row["id"] for row in rows]
-        if done_ids:
-            delete_placeholders = ",".join("?" for _ in done_ids)
-            db.execute(
-                f"DELETE FROM driver_requests WHERE id IN ({delete_placeholders})",
-                done_ids,
-            )
-        db.commit()
+    # Any status can be deleted. execute() also clears the page cache.
+    execute(f"DELETE FROM driver_requests WHERE id IN ({placeholders})", request_ids)
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
@@ -5505,6 +5717,25 @@ def reset_request(request_id):
         """,
         (request_id,),
     )
+    return redirect(request.referrer or url_for("dispatch_dashboard"))
+
+
+@app.route("/dispatch/request/<int:request_id>/restore-acknowledged", methods=["POST"])
+@roles_required("dispatch", "admin")
+def restore_acknowledged(request_id):
+    """Done -> back to Acknowledged (no message to the driver)."""
+    item = query_one("SELECT status FROM driver_requests WHERE id = ?", (request_id,))
+    if not item:
+        abort(404)
+    if item["status"] == "done":
+        execute(
+            """
+            UPDATE driver_requests
+            SET status = 'acknowledged', acknowledged_at = COALESCE(acknowledged_at, ?), completed_at = NULL
+            WHERE id = ?
+            """,
+            (now_iso(), request_id),
+        )
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
