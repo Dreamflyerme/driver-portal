@@ -2,6 +2,7 @@
 
 ## PC pop-ups: more reliable, and a badge on the tab
 
+- Each check now **gives up after 8 seconds** (one stuck request used to stop every later check, silently), and if the normal route fails it tries a **backup route** that looks exactly like the board's own refresh. The log says when it switches, and shows "notifications version 5" when the board opens.
 - The troubleshooting log now says what each check found ("Checks OK: 2 waiting in your regions") and **which new requests it isn't notifying because their region isn't ticked**.
 - **Fixed the main cause:** the board's checks went to an address ending `/dispatch/alerts`, which some work web filters block (every check failed with "Failed to fetch"). The board now checks at its own address, `/dispatch`, which those filters already allow.
 - Each pop-up now has its own label and **stays on screen until it's clicked**. Before, a repeat (like pressing Test twice) was merged silently into the first, with no banner.

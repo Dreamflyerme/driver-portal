@@ -3951,7 +3951,7 @@ def dispatch_alerts():
     return dispatch_alerts_response()
 
 
-def dispatch_alerts_response():
+def dispatch_alerts_response(as_page=False):
     """New requests for the PC board's page notifications.
 
     The open board asks for this every few seconds, so it is kept small and quick.
@@ -3981,6 +3981,10 @@ def dispatch_alerts_response():
         })
     # "skipped" and "regions" only feed the board's troubleshooting log.
     response = jsonify(ok=True, requests=alerts[:50], skipped=skipped, regions=sorted(names))
+    if as_page:
+        # Backup route: same answer, sent the way the board refresh is (as a web page),
+        # for work filters that hold up or block anything that isn't one.
+        response = app.response_class(response.get_data(as_text=True), mimetype="text/html")
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -3990,6 +3994,8 @@ def dispatch_alerts_response():
 def dispatch_dashboard():
     if request.headers.get("X-Requested-With") == "dispatch-check":
         return dispatch_alerts_response()
+    if request.args.get("pc_check") == "1":
+        return dispatch_alerts_response(as_page=True)
     user = current_user()
     desk = active_desk()
     profile_id = request.args.get("profile_id", "")
@@ -4216,7 +4222,7 @@ def dispatch_dashboard():
         const LOG = "qd-pc-alerts-log";
         const logBox = document.getElementById("pc-push-log-box");
         const logPre = document.getElementById("pc-push-log");
-        let hiddenTicks = 0, lastWorkerTick = 0;
+        let hiddenTicks = 0, lastWorkerTick = 0, checkStarted = 0;
         function log(message) {
           let lines = [];
           try { lines = JSON.parse(localStorage.getItem(LOG) || "[]"); } catch (_) {}
@@ -4352,14 +4358,42 @@ def dispatch_dashboard():
           check();
         });
 
+        // Two ways to ask, both at the board's own address (some work filters block
+        // addresses containing "alerts"). Each try gives up after 8 seconds, so one
+        // stuck request can't stop every later check.
+        let route = "main";
+        async function ask(url, headers) {
+          const stop = new AbortController();
+          const timer = setTimeout(() => stop.abort(), 8000);
+          try {
+            const response = await fetch(url, {cache: "no-store", headers, signal: stop.signal});
+            if (!response.ok) throw new Error("server said " + response.status);
+            if (response.redirected) throw new Error("redirected to " + response.url + " (logged out?)");
+            const text = await response.text();
+            try { return JSON.parse(text); } catch (_) { throw new Error("unexpected reply: " + text.slice(0, 60).split(String.fromCharCode(10)).join(" ")); }
+          } catch (error) {
+            if (error && error.name === "AbortError") throw new Error("no answer within 8 seconds");
+            throw error;
+          } finally { clearTimeout(timer); }
+        }
         async function fetchAlerts(current) {
           const query = current.groups.map((id) => "group_id=" + encodeURIComponent(id)).join("&");
-          // Asks at the board's own address: some work filters block addresses containing "alerts".
-          const response = await fetch("{{ url_for('dispatch_dashboard') }}?" + query, {cache: "no-store", headers: {"X-Requested-With": "dispatch-check"}});
-          if (!response.ok) throw new Error("check failed (" + response.status + ")");
-          const type = response.headers.get("Content-Type") || "";
-          if (!type.includes("json")) throw new Error("got a web page instead of an answer (" + (response.redirected ? "redirected to " + response.url : type) + ")");
-          const data = await response.json();
+          const base = "{{ url_for('dispatch_dashboard') }}?";
+          const main = () => ask(base + query, {"X-Requested-With": "dispatch-check"});
+          const backup = () => ask(base + "pc_check=1&" + query, {"X-Requested-With": "dispatch-refresh"});
+          let data;
+          try {
+            data = await (route === "main" ? main() : backup());
+          } catch (first) {
+            const other = route === "main" ? "backup" : "main";
+            try {
+              data = await (other === "main" ? main() : backup());
+            } catch (second) {
+              throw new Error(route + " route: " + first.message + "; " + other + " route: " + second.message);
+            }
+            log("Switched to the " + other + " route (" + route + " route: " + first.message + ")");
+            route = other;
+          }
           // Log what the check saw, but only when it changes (not every few seconds).
           const skipped = Object.entries(data.skipped || {}).map(([name, count]) => count + " in " + name).join(", ");
           const summary = "Checks OK: " + (data.requests || []).length + " waiting in your regions (" + ((data.regions || []).join(", ") || "none matched") + ")" + (skipped ? "; not notifying " + skipped + " (region not ticked)" : "");
@@ -4380,12 +4414,14 @@ def dispatch_dashboard():
             hiddenTicks = 0;
           }
           const current = settings();
+          if (checking && Date.now() - checkStarted > 30000) { log("A check was stuck for 30s; starting again"); checking = false; }
           if (!current || checking) return;
           if (Notification.permission !== "granted") {
             if (!check.warned) { log("Notifications aren't allowed for this site (" + Notification.permission + ")"); check.warned = true; }
             return;
           }
           checking = true;
+          checkStarted = Date.now();
           try {
             const alerts = await fetchAlerts(current);
             if (check.lastError) { log("Checks working again"); check.lastError = null; }
@@ -4486,6 +4522,7 @@ def dispatch_dashboard():
         setInterval(check, 4000);
         setInterval(render, 60000);  // shows "off" once the time runs out
         render();
+        if (settings()) log("Board opened (notifications version 5)");
         check();
       })();
     </script>
