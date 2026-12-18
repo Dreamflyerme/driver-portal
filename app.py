@@ -3965,9 +3965,11 @@ def dispatch_alerts_response():
     names = {row["name"] for row in query_all("SELECT id, name FROM dispatcher_groups") if str(row["id"]) in wanted}
     rows = query_all("SELECT * FROM driver_requests WHERE status = 'new' ORDER BY id DESC LIMIT 200")
     alerts = []
+    skipped = {}
     for item in rows:
         group = item["dispatcher_group_name"]
         if group and group not in names:
+            skipped[group] = skipped.get(group, 0) + 1
             continue
         title, body = request_alert_text(item)
         alerts.append({"id": item["id"], "title": title, "body": body})
@@ -3977,7 +3979,8 @@ def dispatch_alerts_response():
             "title": f"Access request: {person['display_name']}",
             "body": f"{person['depot_name'] or 'No depot'} · driver #{person['driver_number']}. Approve it on the board.",
         })
-    response = jsonify(ok=True, requests=alerts[:50])
+    # "skipped" and "regions" only feed the board's troubleshooting log.
+    response = jsonify(ok=True, requests=alerts[:50], skipped=skipped, regions=sorted(names))
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -4241,7 +4244,7 @@ def dispatch_dashboard():
           return null;
         }
         function seen() {
-          try { return new Set(JSON.parse(localStorage.getItem(SEEN) || "[]")); } catch (_) { return new Set(); }
+          try { return new Set(JSON.parse(localStorage.getItem(SEEN) || "[]").map(String)); } catch (_) { return new Set(); }
         }
         function saveSeen(ids) { localStorage.setItem(SEEN, JSON.stringify([...ids].slice(-300))); }
         function supported() { return "Notification" in window; }
@@ -4354,7 +4357,14 @@ def dispatch_dashboard():
           // Asks at the board's own address: some work filters block addresses containing "alerts".
           const response = await fetch("{{ url_for('dispatch_dashboard') }}?" + query, {cache: "no-store", headers: {"X-Requested-With": "dispatch-check"}});
           if (!response.ok) throw new Error("check failed (" + response.status + ")");
-          return (await response.json()).requests || [];
+          const type = response.headers.get("Content-Type") || "";
+          if (!type.includes("json")) throw new Error("got a web page instead of an answer (" + (response.redirected ? "redirected to " + response.url : type) + ")");
+          const data = await response.json();
+          // Log what the check saw, but only when it changes (not every few seconds).
+          const skipped = Object.entries(data.skipped || {}).map(([name, count]) => count + " in " + name).join(", ");
+          const summary = "Checks OK: " + (data.requests || []).length + " waiting in your regions (" + ((data.regions || []).join(", ") || "none matched") + ")" + (skipped ? "; not notifying " + skipped + " (region not ticked)" : "");
+          if (summary !== fetchAlerts.lastSummary) { log(summary); fetchAlerts.lastSummary = summary; }
+          return data.requests || [];
         }
         async function check() {
           // A long gap between ticks means the page itself was paused (not a slow server).
@@ -4386,8 +4396,8 @@ def dispatch_dashboard():
             let fresh = 0;
             const titles = [];
             for (const alert of alerts.slice().reverse()) {
-              if (ids.has(alert.id)) continue;
-              ids.add(alert.id);
+              if (ids.has(String(alert.id))) continue;
+              ids.add(String(alert.id));
               popUp(alert, current);
               titles.push(alert.title);
               fresh++;
@@ -4448,7 +4458,7 @@ def dispatch_dashboard():
           // Requests already waiting are on the board; only pop up for new ones from now on.
           try {
             const ids = seen();
-            (await fetchAlerts(current)).forEach((alert) => ids.add(alert.id));
+            (await fetchAlerts(current)).forEach((alert) => ids.add(String(alert.id)));
             saveSeen(ids);
           } catch (_) {}
           modal.style.display = "none";

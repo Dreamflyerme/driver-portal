@@ -479,6 +479,7 @@ class PcPageAlertsTest(PortalTestCase):
         response = dispatch.get("/dispatch", query_string=[("group_id", self.group["Clandeboye"])], headers={"X-Requested-With": "dispatch-check"})
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertTrue(response.get_json()["requests"])
+        self.assertIn("Clandeboye", response.get_json()["regions"])
         page = dispatch.get("/dispatch").get_data(as_text=True)
         self.assertIn('"X-Requested-With": "dispatch-check"', page)
         self.assertNotIn("/dispatch/alerts?", page)
