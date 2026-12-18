@@ -472,6 +472,15 @@ class PcPageAlertsTest(PortalTestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         return response.get_json()["requests"]
 
+    def test_board_has_tab_badge_and_pause_warning(self):
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        page = dispatch.get("/dispatch").get_data(as_text=True)
+        self.assertIn('id="pc-push-warn"', page)
+        self.assertIn("Always keep these sites active", page)
+        self.assertIn("function setBadge", page)
+        self.assertIn("setInterval(check, 4000);", page)  # plain timer runs even if the worker is blocked
+
     def test_only_new_requests_in_chosen_regions(self):
         dispatch = portal.app.test_client()
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})

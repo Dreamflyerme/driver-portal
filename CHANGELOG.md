@@ -1,5 +1,11 @@
 # Change log
 
+## PC pop-ups: more reliable, and a badge on the tab
+
+- The board's tab icon shows a **red count** of new requests, and the tab title says **"(1) New request"**, until you click back into the board. **Test** shows the badge too.
+- The board now catches up straight away when you come back to it, and keeps a plain timer going alongside the background one, in case the background one is blocked.
+- The PC notifications card shows **Last checked** with the time. If Chrome **paused the board in the background** (it does this to save memory or power, and a paused page can't check for anything), the card says when, and how to stop it: add the site under **Always keep these sites active** in `chrome://settings/performance`.
+
 ## Notices to users
 
 - **Admin > Notices to users** has two separate messages, each with its own **Show it** switch: one on the **login screen** (everyone sees it) and one **once logged in** (a blue bar at the top of every page). Handy for things like "We're testing: the app only works when Nick is dispatching."

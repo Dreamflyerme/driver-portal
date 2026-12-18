@@ -2127,6 +2127,10 @@ BASE_TEMPLATE = """
   html:not(.is-phone) .phone-only{display:none!important}
   .push-card{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
   .push-card .push-text{flex:1;min-width:200px;font-size:14px;line-height:1.4}
+  .pc-push-last{flex-basis:100%;margin:-4px 0 0}
+  .pc-push-warn{flex-basis:100%;background:#fef3c7;border:1px solid #fcd34d;color:#78350f;border-radius:8px;padding:10px 12px;font-size:14px;line-height:1.45}
+  .pc-push-warn strong{display:block}
+  .pc-push-warn code{background:#fff;border-radius:4px;padding:1px 5px}
   .push-card .push-text strong{display:block;font-size:15px}
   .push-card.on{border-color:#a7f3d0;background:#ecfdf5}
   .desk-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#0f172a;color:#fff;border-radius:10px;padding:12px 14px;margin-bottom:12px}
@@ -4151,6 +4155,8 @@ def dispatch_dashboard():
       <button class="btn" type="button" id="pc-push-on">Turn on</button>
       <button class="btn ghost" type="button" id="pc-push-test" hidden>Test</button>
       <button class="btn ghost" type="button" id="pc-push-off" hidden>Turn off</button>
+      <div class="pc-push-last small" id="pc-push-last" hidden></div>
+      <div class="pc-push-warn" id="pc-push-warn" hidden></div>
     </section>
     <div class="modal-backdrop" id="pc-push-modal">
       <div class="modal">
@@ -4182,7 +4188,10 @@ def dispatch_dashboard():
         const note = document.getElementById("pc-push-note");
         const escape = (v) => String(v).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
         const baseTitle = document.title;
-        let unread = 0, audio = null, checking = false;
+        const last = document.getElementById("pc-push-last");
+        const warn = document.getElementById("pc-push-warn");
+        const PAUSE = "qd-pc-alerts-paused";
+        let unread = 0, audio = null, checking = false, lastTick = 0;
 
         function settings() {
           try {
@@ -4227,10 +4236,67 @@ def dispatch_dashboard():
           shown.onclick = () => { window.focus(); shown.close(); };
           if (current.sound) beep();
         }
-        function showCount() {
-          document.title = unread && document.hidden ? "(" + unread + ") " + baseTitle : baseTitle;
+        // Tab icon with a red count badge, so a new request shows even when this isn't the front tab.
+        const iconLinks = [...document.querySelectorAll('link[rel="icon"]')];
+        const iconImage = new Image();
+        iconImage.src = "{{ url_for('static', filename='icons/favicon-32.png') }}";
+        let badgeLink = null;
+        function setBadge(count) {
+          if (!count) {
+            if (badgeLink) { badgeLink.remove(); badgeLink = null; }
+            iconLinks.forEach((link) => { if (!link.parentNode) document.head.appendChild(link); });
+            return;
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 64;
+          const ctx = canvas.getContext("2d");
+          try { ctx.drawImage(iconImage, 0, 0, 64, 64); } catch (_) {}
+          ctx.fillStyle = "#dc2626";
+          ctx.beginPath(); ctx.arc(42, 22, 22, 0, Math.PI * 2); ctx.fill();
+          ctx.lineWidth = 4; ctx.strokeStyle = "#fff"; ctx.stroke();
+          ctx.fillStyle = "#fff"; ctx.font = "bold 30px Arial, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillText(count > 9 ? "9+" : String(count), 42, 24);
+          iconLinks.forEach((link) => link.remove());
+          if (!badgeLink) { badgeLink = document.createElement("link"); badgeLink.rel = "icon"; document.head.appendChild(badgeLink); }
+          badgeLink.type = "image/png";
+          badgeLink.href = canvas.toDataURL("image/png");
         }
-        document.addEventListener("visibilitychange", () => { if (!document.hidden) unread = 0; showCount(); });
+        function showCount() {
+          document.title = unread ? "(" + unread + ") New request - " + baseTitle : baseTitle;
+          setBadge(unread);
+        }
+        // Clear the count once someone is actually looking at the board (clicked into it, or it has focus).
+        function cleared() { if (unread && !document.hidden && document.hasFocus()) { unread = 0; showCount(); } }
+        window.addEventListener("focus", () => { cleared(); check(); });
+        document.addEventListener("pointerdown", cleared);
+        document.addEventListener("visibilitychange", () => { if (!document.hidden) { cleared(); check(); } });
+
+        // Chrome can pause ("freeze") background tabs to save memory or power. A paused board
+        // can't check for requests, so record it and say so on the card.
+        function notePause(from, to) {
+          if (!settings() || to - from < 45000) return;
+          localStorage.setItem(PAUSE, JSON.stringify({from: from, to: to}));
+          showPause();
+        }
+        function showPause() {
+          let pause = null;
+          try { pause = JSON.parse(localStorage.getItem(PAUSE) || "null"); } catch (_) {}
+          if (!pause || !settings()) { warn.hidden = true; return; }
+          const time = (ms) => new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+          const mins = Math.max(1, Math.round((pause.to - pause.from) / 60000));
+          warn.innerHTML = "<strong>Chrome paused this board in the background (" + time(pause.from) + " to " + time(pause.to) + ", about " + mins + " min), so pop-ups couldn't arrive then.</strong>"
+            + "To stop it: open <code>chrome://settings/performance</code>, find <b>Always keep these sites active</b>, click <b>Add</b> and enter <code>" + escape(location.hostname) + "</code>. "
+            + "Keep this board in its own Chrome window too, not minimised behind other tabs. "
+            + '<button type="button" class="link-btn" id="pc-push-warn-ok">OK, hide this</button>';
+          warn.hidden = false;
+          document.getElementById("pc-push-warn-ok").onclick = () => { localStorage.removeItem(PAUSE); warn.hidden = true; };
+        }
+        document.addEventListener("freeze", () => { localStorage.setItem("qd-pc-alerts-frozen", String(Date.now())); });
+        document.addEventListener("resume", () => {
+          const at = Number(localStorage.getItem("qd-pc-alerts-frozen") || 0);
+          if (at) notePause(at, Date.now());
+          check();
+        });
 
         async function fetchAlerts(current) {
           const query = current.groups.map((id) => "group_id=" + encodeURIComponent(id)).join("&");
@@ -4239,11 +4305,18 @@ def dispatch_dashboard():
           return (await response.json()).requests || [];
         }
         async function check() {
+          // A long gap between ticks means the page itself was paused (not a slow server).
+          const tick = Date.now();
+          if (lastTick) notePause(lastTick, tick);
+          lastTick = tick;
           const current = settings();
           if (!current || checking || Notification.permission !== "granted") return;
           checking = true;
           try {
             const alerts = await fetchAlerts(current);
+            const now = Date.now();
+            last.textContent = "Last checked " + new Date(now).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) + " (every few seconds)";
+            last.hidden = false;
             const ids = seen();
             let fresh = 0;
             for (const alert of alerts.slice().reverse()) {
@@ -4277,7 +4350,9 @@ def dispatch_dashboard():
           } else {
             text.innerHTML = "<strong>PC notifications: off</strong>Get a pop-up on this computer when a new request arrives.";
             on.hidden = false; off.hidden = true; test.hidden = true;
+            last.hidden = true;
           }
+          showPause();
         }
 
         on.addEventListener("click", () => { note.textContent = ""; unlockSound(); modal.style.display = "flex"; });
@@ -4306,7 +4381,8 @@ def dispatch_dashboard():
         test.addEventListener("click", () => {
           const current = settings() || {sound: true};
           unlockSound();
-          popUp({id: "test", title: "QuickDispatch test", body: "PC notifications are working."}, current);
+          popUp({id: "test", title: "QuickDispatch test", body: "PC notifications are working. The tab icon shows a red count until you click back into the board."}, current);
+          unread += 1; showCount();
         });
 
         // Ticks come from a tiny background worker because Chrome slows down timers in
@@ -4316,9 +4392,9 @@ def dispatch_dashboard():
           const code = "setInterval(function () { postMessage(0); }, 4000);";
           ticks = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
           ticks.onmessage = check;
-        } catch (_) {
-          setInterval(check, 4000);
-        }
+        } catch (_) {}
+        // A plain timer as well, in case the worker is blocked. Two ticks are harmless: check() skips overlaps.
+        setInterval(check, 4000);
         setInterval(render, 60000);  // shows "off" once the time runs out
         render();
         check();
