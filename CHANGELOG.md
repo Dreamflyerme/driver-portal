@@ -1,5 +1,15 @@
 # Change log
 
+## Driver notices, by region or depot
+
+- New **Driver notices** button on the Dispatch board. Dispatchers can put a message at the top of drivers' screens for **a whole region, single depots, or every driver**, so Te Rapa can see "Factory is full" while Kauri sees something else, or nothing.
+- Several notices can be up at once. A driver sees the ones for the depot they're running from today (or their home depot if they haven't started), and depot staff see the ones for their depots. Open screens pick up changes within 30 seconds.
+- **Take down** removes a notice from drivers' screens. The last 10 taken down are kept under **Taken down**, so a regular one can be put up again with **Show again**.
+- The page follows your board's regions, with an **All regions** button. The board's button shows how many are on.
+- The **Audit log** now records each notice: who put it up, changed it or took it down, and who it was for.
+- **Admin** now only has the **Login screen message**. The old "Once logged in" message and its "Who sees it" setting are gone. If one was on, it carries over as a driver notice. Dispatchers and admins no longer see the blue bar themselves.
+- Notices are saved as a new entry in the existing settings table. There are no new tables or columns.
+
 ## PC notifications start with your board's regions
 
 - **Turn on** in the bell menu now opens with the regions **on your board** already ticked, including every region on a desk. You can still change them before turning notifications on.

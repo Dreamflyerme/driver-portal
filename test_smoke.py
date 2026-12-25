@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import tempfile
@@ -1091,11 +1092,51 @@ class AdminButtonEditorTest(PortalTestCase):
         self.assertEqual(self.tile("CIPs")[0]["label"], "CIPs")
 
 
-class NoticeTest(PortalTestCase):
-    """Admins can put one message on the login screen and another inside the app."""
+class LoginMessageTest(PortalTestCase):
+    """Admins can put a message on the login screen."""
 
-    LOGIN = "Welcome to the testing team"
-    APP = "Only works when Nick is dispatching"
+    TEXT = "Welcome to the testing team"
+
+    def setUp(self):
+        super().setUp()
+        self.admin = portal.app.test_client()
+        self.admin.post("/login", data={"username": "admin", "password": "admin123"})
+
+    def save(self, client=None, **form):
+        return (client or self.admin).post("/admin/notice", data=form, follow_redirects=True).get_data(as_text=True)
+
+    def login_page(self):
+        return portal.app.test_client().get("/login").get_data(as_text=True)
+
+    def test_on_off_and_kept_for_next_time(self):
+        self.assertNotIn('class="login-notice"', self.login_page())
+        self.assertIn("Login screen message is on.", self.save(login_text=self.TEXT, login_on="on"))
+        self.assertIn(self.TEXT, self.login_page())
+        self.assertIn("Login screen message is off.", self.save(login_text=self.TEXT))
+        self.assertNotIn('class="login-notice"', self.login_page())
+        self.assertIn(self.TEXT, self.admin.get("/admin").get_data(as_text=True))
+
+    def test_empty_message_stays_off(self):
+        self.assertIn("An empty message stays off", self.save(login_text="  ", login_on="on"))
+        self.assertNotIn('class="login-notice"', self.login_page())
+
+    def test_only_admins_can_set_it(self):
+        dispatch = portal.app.test_client()
+        dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+        self.save(dispatch, login_text=self.TEXT, login_on="on")
+        self.assertNotIn('class="login-notice"', self.login_page())
+
+    def test_admin_no_longer_sets_the_drivers_message(self):
+        page = self.admin.get("/admin").get_data(as_text=True)
+        self.assertNotIn("Who sees it", page)
+        self.assertIn('href="/dispatch/notices"', page)
+
+
+class DriverNoticesTest(PortalTestCase):
+    """Dispatch can show different notices to different regions and depots."""
+
+    FULL = "Factory is full, wait at the gate"
+    ICE = "Ice on the yard, take care"
 
     def client_for(self, username, password):
         client = portal.app.test_client()
@@ -1104,88 +1145,170 @@ class NoticeTest(PortalTestCase):
 
     def setUp(self):
         super().setUp()
-        self.admin = self.client_for("admin", "admin123")
-        self.depots = {r["name"]: r for r in portal.depot_options(active_only=False)}
+        portal._audit_cleared.clear()
+        self.depots = {d["name"]: d["id"] for d in portal.depot_options()}
+        self.groups = {g["name"]: g["id"] for g in portal.group_options()}
+        self.dispatch = self.client_for("demo_dispatch", "dispatch123")
+        self.driver = self.client_for("demo_driver", "driver123")
 
-    def set_notice(self, **form):
-        data = {"login_text": self.LOGIN, "app_text": self.APP, "audience": "everyone"}
-        data.update(form)
-        return self.admin.post("/admin/notice", data=data, follow_redirects=True).get_data(as_text=True)
+    def put_up(self, text, client=None, query="?regions=all", **where):
+        response = (client or self.dispatch).post("/dispatch/notices" + query, data={"text": text, **where}, follow_redirects=True)
+        return response.get_data(as_text=True)
 
-    def login_page(self):
-        return portal.app.test_client().get("/login").get_data(as_text=True)
+    def seen_from(self, depot):
+        """The notices a driver running from this depot sees, both on the page and when it checks again."""
+        self.driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depots[depot]})
+        page = self.driver.get("/driver").get_data(as_text=True)
+        checked = self.driver.get("/notice").get_json()["texts"]
+        for text in (self.FULL, self.ICE):
+            self.assertEqual(f"<p>{text}</p>" in page, text in checked)
+        self.assertEqual('role="note" hidden' in page, not checked)
+        return checked
 
-    def driver_on(self, depot_name):
-        driver = self.client_for("demo_driver", "driver123")
-        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depots[depot_name]["id"]})
-        return driver.get("/driver").get_data(as_text=True)
+    def act(self, action, text, client=None):
+        notice = next(n for n in portal.driver_notices() if n["text"] == text)
+        return (client or self.dispatch).post(f"/dispatch/notices/{notice['id']}/{action}", follow_redirects=True).get_data(as_text=True)
 
-    def dispatch_page(self):
-        return self.client_for("demo_dispatch", "dispatch123").get("/dispatch").get_data(as_text=True)
+    def test_none_to_start_with(self):
+        self.assertEqual(self.seen_from("Kauri"), [])
+        self.assertIn("No notices showing", self.dispatch.get("/dispatch/notices").get_data(as_text=True))
 
-    def test_off_by_default(self):
-        self.assertNotIn('class="login-notice"', self.login_page())
-        self.assertIn("Notices to users", self.admin.get("/admin").get_data(as_text=True))
-        self.assertIn('role="note" hidden', self.driver_on("Kauri"))
+    def test_different_depots_see_different_notices(self):
+        self.assertIn("Showing to: Te Rapa. It stays up", self.put_up(self.FULL, depot=self.depots["Te Rapa"]))
+        self.put_up(self.ICE, depot=[self.depots["Kauri"], self.depots["Dunedin"]])
+        self.assertEqual(self.seen_from("Te Rapa"), [self.FULL])
+        self.assertEqual(self.seen_from("Kauri"), [self.ICE])
+        self.assertEqual(self.seen_from("Dunedin"), [self.ICE])
+        self.assertEqual(self.seen_from("Waitoa"), [])  # same region as Te Rapa, but wasn't picked
 
-    def test_two_separate_messages(self):
-        page = self.set_notice(login_on="on", app_on="on")
-        self.assertIn("Login screen message is on. In-app message is on for everyone.", page)
-        login = self.login_page()
-        self.assertIn(self.LOGIN, login)
-        self.assertNotIn(self.APP, login)
-        driver = self.driver_on("Kauri")
-        self.assertIn(self.APP, driver)
-        self.assertNotIn(self.LOGIN, driver)
-        self.assertIn(self.APP, self.dispatch_page())
-        self.assertNotIn("Hide this notice", driver)  # stays up while it's on
+    def test_a_whole_region_and_every_driver(self):
+        self.assertIn("Showing to: All of Te Rapa.", self.put_up(self.FULL, region=self.groups["Te Rapa"], depot=self.depots["Waitoa"]))
+        self.assertEqual(self.seen_from("Waitoa"), [self.FULL])
+        self.assertEqual(self.seen_from("Kauri"), [])
+        self.assertIn("Showing to: Every driver.", self.put_up(self.ICE, everyone="1"))
+        self.assertEqual(self.seen_from("Kauri"), [self.ICE])
+        self.assertEqual(self.seen_from("Te Rapa"), [self.ICE, self.FULL])  # both, newest first
 
-    def test_each_switches_off_on_its_own_and_text_is_kept(self):
-        self.set_notice(login_on="on")
-        self.assertIn(self.LOGIN, self.login_page())
-        self.assertIn('role="note" hidden', self.driver_on("Kauri"))
-        self.set_notice(app_on="on")
-        self.assertNotIn('class="login-notice"', self.login_page())
-        self.assertIn(self.APP, self.driver_on("Kauri"))
-        admin = self.admin.get("/admin").get_data(as_text=True)
-        self.assertIn(self.LOGIN, admin)  # kept for next time
+    def test_a_driver_who_has_not_started_sees_their_home_depots(self):
+        portal.execute("UPDATE users SET home_depot_id = ? WHERE username = 'demo_driver'", (self.depots["Te Rapa"],))
+        self.put_up(self.FULL, depot=self.depots["Te Rapa"])
+        fresh = self.client_for("demo_driver", "driver123")
+        self.assertEqual(fresh.get("/notice").get_json()["texts"], [self.FULL])
 
-    def test_open_pages_can_check_for_changes(self):
-        driver = self.client_for("demo_driver", "driver123")
-        driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depots["Kauri"]["id"]})
-        self.assertIsNone(driver.get("/notice").get_json()["text"])
-        self.set_notice(app_on="on")
-        self.assertEqual(driver.get("/notice").get_json()["text"], self.APP)
-        self.set_notice(app_text="Changed message", app_on="on")
-        self.assertEqual(driver.get("/notice").get_json()["text"], "Changed message")
-        self.set_notice()
-        self.assertIsNone(driver.get("/notice").get_json()["text"])
-        self.assertNotEqual(portal.app.test_client().get("/notice").status_code, 200)
+    def test_depot_staff_see_their_depots_and_dispatch_gets_no_bar(self):
+        staff = portal.execute(
+            "INSERT INTO users (username, display_name, password_hash, role, access_role, active, created_at) VALUES ('gate', 'Gate', ?, 'driver', 'depot', 1, ?)",
+            (portal.generate_password_hash("gate-pass-1"), portal.now_iso()),
+        )
+        portal.execute("INSERT INTO user_depots (user_id, depot_id) VALUES (?, ?)", (staff, self.depots["Te Rapa"]))
+        self.put_up(self.FULL, depot=self.depots["Te Rapa"])
+        self.put_up(self.ICE, depot=self.depots["Kauri"])
+        gate = self.client_for("gate", "gate-pass-1")
+        self.assertEqual(gate.get("/notice").get_json()["texts"], [self.FULL])
+        self.assertEqual(self.dispatch.get("/notice").get_json()["texts"], [])
+        self.assertNotIn('id="app-notice"', self.dispatch.get("/dispatch").get_data(as_text=True))
 
-    def test_empty_message_stays_off(self):
-        page = self.set_notice(login_on="on", login_text="  ")
-        self.assertIn("An empty message stays off", page)
-        self.assertNotIn('class="login-notice"', self.login_page())
+    def test_only_dispatch_and_admins_can_use_it(self):
+        self.put_up(self.FULL, client=self.driver, everyone="1")
+        self.assertEqual(portal.driver_notices(), [])
+        self.assertIn("Showing to", self.put_up(self.FULL, client=self.client_for("admin", "admin123"), everyone="1"))
+        self.act("down", self.FULL, client=self.driver)
+        self.assertEqual(self.seen_from("Kauri"), [self.FULL])
 
-    def test_drivers_only(self):
-        self.set_notice(app_on="on", audience="drivers")
-        self.assertIn(self.APP, self.driver_on("Kauri"))
-        self.assertIn('role="note" hidden', self.dispatch_page())
+    def test_take_down_show_again_and_delete(self):
+        self.put_up(self.FULL, depot=self.depots["Te Rapa"])
+        self.assertIn("Notice taken down", self.act("down", self.FULL))
+        self.assertEqual(self.seen_from("Te Rapa"), [])
+        self.assertIn("Taken down (1)", self.dispatch.get("/dispatch/notices").get_data(as_text=True))
+        self.act("up", self.FULL)
+        self.assertEqual(self.seen_from("Te Rapa"), [self.FULL])
+        self.act("delete", self.FULL)  # has to be taken down first
+        self.assertEqual(self.seen_from("Te Rapa"), [self.FULL])
+        self.act("down", self.FULL)
+        self.act("delete", self.FULL)
+        self.assertEqual(portal.driver_notices(), [])
 
-    def test_only_chosen_regions(self):
-        clandeboye = self.depots["Clandeboye"]
-        other = next(d for d in self.depots.values() if d["group_id"] != clandeboye["group_id"])
-        page = self.set_notice(app_on="on", login_on="on", region=str(clandeboye["group_id"]))
-        self.assertIn(f"in {clandeboye['group_name']}.", page)
-        self.assertIn(self.APP, self.driver_on("Clandeboye"))
-        self.assertIn('role="note" hidden', self.driver_on(other["name"]))
-        self.assertIn(self.APP, self.dispatch_page())  # dispatch always sees it
-        self.assertIn(self.LOGIN, self.login_page())  # login screen isn't region-based
+    def test_changing_a_notice(self):
+        self.put_up(self.FULL, depot=[self.depots["Te Rapa"], self.depots["Kauri"]])
+        notice_id = portal.driver_notices()[0]["id"]
+        # On a Te Rapa board the form still shows Kauri's region, so saving can't quietly drop it.
+        form = self.dispatch.get(f"/dispatch/notices?group_id={self.groups['Te Rapa']}&edit={notice_id}").get_data(as_text=True)
+        for depot in ("Te Rapa", "Kauri"):
+            self.assertRegex(form, f'name="depot" value="{self.depots[depot]}" data-label="{depot}" checked')
+        self.assertNotIn(f'name="region" value="{self.groups["Darfield"]}"', form)
+        self.put_up(self.ICE, edit=notice_id, depot=self.depots["Kauri"])
+        self.assertEqual([n["text"] for n in portal.driver_notices()], [self.ICE])
+        self.assertEqual(self.seen_from("Te Rapa"), [])
+        self.assertEqual(self.seen_from("Kauri"), [self.ICE])
 
-    def test_only_admins_can_set_it(self):
-        dispatch = self.client_for("demo_dispatch", "dispatch123")
-        self.assertIn(dispatch.post("/admin/notice", data={"login_text": "x", "login_on": "on"}).status_code, {302, 403})
-        self.assertNotIn('class="login-notice"', self.login_page())
+    def test_mistakes_keep_what_was_typed(self):
+        page = self.put_up(self.FULL)
+        self.assertIn("Choose who sees it.", page)
+        self.assertIn(f">{self.FULL}</textarea>", page)
+        self.assertIn("Type the notice first.", self.put_up("  ", everyone="1"))
+        self.assertIn("under 200 characters", self.put_up("x" * 201, everyone="1"))
+        self.assertIn("Choose who sees it.", self.put_up(self.FULL, depot="99999", region="abc"))
+        self.assertEqual(portal.driver_notices(), [])
+
+    def test_the_page_follows_the_board(self):
+        self.put_up(self.FULL, depot=self.depots["Te Rapa"])
+        self.put_up(self.ICE, depot=self.depots["Kauri"])
+        board = self.dispatch.get(f"/dispatch?group_id={self.groups['Te Rapa']}").get_data(as_text=True)
+        self.assertIn(f'href="/dispatch/notices?group_id={self.groups["Te Rapa"]}"', board)
+        self.assertIn("1 on</span>", board)
+        page = self.dispatch.get("/dispatch/notices").get_data(as_text=True)
+        self.assertIn("My board: Te Rapa", page)
+        self.assertIn(self.FULL, page)
+        self.assertNotIn(self.ICE, page)
+        self.assertNotIn('name="everyone"', page)
+        everything = self.dispatch.get("/dispatch/notices?regions=all").get_data(as_text=True)
+        self.assertIn(self.ICE, everything)
+        self.assertIn('name="everyone"', everything)
+
+    def test_removed_depots_never_turn_into_everyone(self):
+        depot = portal.execute("INSERT INTO depots (name, dispatcher_group_id, active) VALUES ('Pop-up depot', ?, 1)", (self.groups["Te Rapa"],))
+        self.put_up(self.FULL, depot=depot)
+        portal.execute("DELETE FROM depots WHERE id = ?", (depot,))
+        self.assertEqual(portal.driver_notices()[0]["where"], "Nobody (its depot was removed)")
+        self.assertEqual(self.seen_from("Te Rapa"), [])
+        self.assertIn(self.FULL, self.dispatch.get("/dispatch/notices?regions=all").get_data(as_text=True))  # can still be cleared
+
+    def test_the_admins_old_message_is_carried_over(self):
+        old = {"login_text": "Hello", "login_on": True, "app_text": self.FULL, "app_on": True, "audience": "everyone", "regions": [self.groups["Te Rapa"]]}
+        portal.execute("INSERT INTO app_settings (setting, value) VALUES ('notice', ?)", (json.dumps(old),))
+        self.assertEqual(self.seen_from("Te Rapa"), [self.FULL])
+        self.assertEqual(self.seen_from("Kauri"), [])
+        # Saving the login screen message must not lose it.
+        self.client_for("admin", "admin123").post("/admin/notice", data={"login_text": "Hi", "login_on": "on"})
+        self.assertEqual(self.seen_from("Te Rapa"), [self.FULL])
+        self.act("down", self.FULL)
+        self.assertEqual(self.seen_from("Te Rapa"), [])
+        self.assertIn("Hi", portal.app.test_client().get("/login").get_data(as_text=True))
+
+    def test_only_the_latest_taken_down_ones_are_kept(self):
+        for number in range(portal.DRIVER_NOTICES_KEPT + 2):
+            self.put_up(f"Notice {number}", everyone="1")
+            self.act("down", f"Notice {number}")
+        self.put_up(self.ICE, everyone="1")
+        texts = [n["text"] for n in portal.driver_notices()]
+        self.assertEqual(texts, [self.ICE] + [f"Notice {n}" for n in range(portal.DRIVER_NOTICES_KEPT + 1, 1, -1)])
+
+    def test_the_audit_log_has_it_for_each_region(self):
+        self.put_up(self.FULL, depot=[self.depots["Te Rapa"], self.depots["Kauri"]])
+        self.act("down", self.FULL)
+        log = {name: self.dispatch.get(f"/audit-log?group_id={self.groups[name]}").get_data(as_text=True) for name in ("Te Rapa", "Lower South/Upper North", "Darfield")}
+        self.assertIn("drivers: Te Rapa</strong>", log["Te Rapa"])
+        self.assertIn("Took down a notice (Te Rapa)", log["Te Rapa"])
+        self.assertIn("drivers: Kauri</strong>", log["Lower South/Upper North"])
+        self.assertNotIn(self.FULL, log["Darfield"])
+
+    def test_typed_code_is_only_text(self):
+        bad = "<img src=x onerror=MARK>"
+        self.put_up(bad, everyone="1")
+        self.driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depots["Kauri"]})
+        for page in (self.driver.get("/driver"), self.dispatch.get("/dispatch/notices"), self.dispatch.get("/audit-log")):
+            self.assertIn("&lt;img src=x onerror=MARK&gt;", page.get_data(as_text=True))
+            self.assertNotIn(bad, page.get_data(as_text=True))
 
 
 class FeedbackTest(PortalTestCase):

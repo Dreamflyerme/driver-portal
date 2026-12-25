@@ -1918,7 +1918,9 @@ BASE_TEMPLATE = """
     .app-notice[hidden] { display:none; }
     .app-notice { display:flex; gap:10px; align-items:flex-start; background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; border-radius:10px; padding:10px 12px; margin-bottom:14px; }
     .app-notice-icon { flex:none; width:22px; height:22px; border-radius:50%; background:var(--blue); color:#fff; font-weight:900; font-size:13px; display:flex; align-items:center; justify-content:center; font-family:Georgia, serif; }
-    .app-notice-text { flex:1; white-space:pre-line; font-weight:600; line-height:1.4; }
+    .app-notice-text { flex:1; min-width:0; }
+    .app-notice-text p { margin:0; white-space:pre-line; overflow-wrap:anywhere; color:inherit; font-weight:600; line-height:1.4; }
+    .app-notice-text p + p { margin-top:8px; padding-top:8px; border-top:1px solid #bfdbfe; }
     .login-notice { text-align:left; white-space:pre-line; background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; font-weight:600; border-radius:10px; padding:12px 14px; margin:4px 0 16px; line-height:1.4; }
     .notice-panel { margin-bottom:16px; }
     .notice-panel > summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
@@ -1928,11 +1930,27 @@ BASE_TEMPLATE = """
     .notice-panel > summary::after { content:"Edit"; color:var(--blue); font-weight:800; font-size:14px; margin-left:auto; }
     .notice-panel[open] > summary::after { content:"Close"; }
     .notice-panel form { margin-top:14px; }
-    .notice-where { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:16px; margin-bottom:12px; }
-    .notice-box { border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
-    .notice-box h3 { margin-bottom:8px; }
-    .notice-box textarea { min-height:76px; }
-    @media (max-width: 640px) { .notice-where { grid-template-columns:1fr; } }
+    .notice-panel textarea { min-height:76px; }
+    .notice-panel .notice-moved { margin:14px 0 0; }
+    /* ---- Driver notices (Dispatch) ---- */
+    .notice-all { display:flex; align-items:center; gap:10px; margin:0; padding:9px 12px; border:1px solid var(--line); border-radius:10px; font-size:15px; font-weight:700; cursor:pointer; }
+    .notice-all input, .notice-depots input { width:18px; height:18px; min-height:0; margin:0; flex:none; }
+    .notice-all:has(input:checked) { border-color:var(--blue); background:#eff6ff; }
+    .notice-region { margin-top:8px; }
+    .notice-region details { margin:4px 0 0 12px; }
+    @media (min-width: 821px) { .notice-regions.many { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); column-gap:10px; align-items:start; } }
+    .notice-region summary, .notice-down > summary { cursor:pointer; color:var(--blue); font-size:13px; font-weight:700; padding:5px 0; }
+    .notice-depots { display:flex; flex-wrap:wrap; gap:6px; padding:4px 0 6px; }
+    .notice-depots .chip { display:inline-flex; align-items:center; gap:7px; margin:0; font-weight:600; cursor:pointer; }
+    .notice-depots .chip:has(input:disabled), .notice-all:has(input:disabled) { opacity:.5; cursor:default; }
+    .notice-will { margin:0 0 10px; font-weight:600; color:inherit; }
+    .notice-will:empty { display:none; }
+    .notice-will.problem { color:var(--red); }
+    .notice-card .notice-words { margin:0 0 6px; white-space:pre-line; overflow-wrap:anywhere; color:inherit; font-weight:600; }
+    .notice-for { font-size:13px; font-weight:700; }
+    .notice-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+    .notice-actions form { margin:0; }
+    .notice-down { margin-top:12px; }
 
     /* ---- Admin: tabs and lists ---- */
     .admin-hero { margin-bottom: 10px; }
@@ -2485,6 +2503,10 @@ BASE_TEMPLATE = """
   html[data-theme=dark] .status-badge.pending{background:#3a3018;color:#fcd34d}
   html[data-theme=dark] .status-badge.inactive{background:#3a1f24;color:#fca5a5}
   html[data-theme=dark] .app-notice{background:#172a46;border:1px solid #2b4a75;color:#bfdbfe}
+  html[data-theme=dark] .app-notice-text p + p{border-top-color:#2b4a75}
+  html[data-theme=dark] .notice-all:has(input:checked){background:#172a46}
+  html[data-theme=dark] .notice-region summary,html[data-theme=dark] .notice-down > summary{color:#93c5fd}
+  html[data-theme=dark] .notice-will.problem{color:#fca5a5}
   html[data-theme=dark] .login-notice{background:#172a46;border:1px solid #2b4a75;color:#bfdbfe}
   html[data-theme=dark] .tab-count{background:#2a3547;color:#cbd5e1}
   html[data-theme=dark] .tab-count.warn{background:#3a3018;color:#fcd34d}
@@ -2631,24 +2653,27 @@ BASE_TEMPLATE = """
         {% for message in messages %}<div class="flash">{{ message }}</div>{% endfor %}
       </div>
     {% endif %}
-    {% if user %}
-      <div class="app-notice" id="app-notice" role="note" {% if not app_notice %}hidden{% endif %}>
+    {% if user and user.role in ('driver', 'depot') %}
+      <div class="app-notice" id="app-notice" role="note" {% if not app_notices %}hidden{% endif %}>
         <span class="app-notice-icon" aria-hidden="true">i</span>
-        <div class="app-notice-text" id="app-notice-text">{{ app_notice.text if app_notice else '' }}</div>
+        <div class="app-notice-text" id="app-notice-text">{% for text in app_notices %}<p>{{ text }}</p>{% endfor %}</div>
       </div>
       <script>
-        // Pick up a notice the admin turns on, changes or turns off, without a reload.
+        // Pick up a notice Dispatch puts up, changes or takes down, without a reload.
         (function () {
           const box = document.getElementById("app-notice");
-          const text = document.getElementById("app-notice-text");
+          const list = document.getElementById("app-notice-text");
           async function check() {
             if (document.hidden) return;
             try {
               const response = await fetch({{ url_for('current_notice')|tojson }}, {headers: {"X-Requested-With": "fetch", "Accept": "application/json"}});
               if (!response.ok) return;
-              const data = await response.json();
-              if (data.text) { text.textContent = data.text; box.hidden = false; }
-              else box.hidden = true;
+              const texts = (await response.json()).texts || [];
+              const shown = [...list.children].map((line) => line.textContent);
+              if (JSON.stringify(shown) !== JSON.stringify(texts)) {
+                list.replaceChildren(...texts.map((text) => { const line = document.createElement("p"); line.textContent = text; return line; }));
+              }
+              box.hidden = !texts.length;
             } catch (err) { /* offline: try again next time */ }
           }
           setInterval(check, 30000);
@@ -2733,62 +2758,117 @@ BASE_TEMPLATE = """
 """
 
 
-NOTICE_DEFAULT = {"login_text": "", "login_on": False, "app_text": "", "app_on": False, "audience": "everyone", "regions": []}
+DRIVER_NOTICE_MAX_LENGTH = 200
+DRIVER_NOTICES_KEPT = 10  # how many taken-down notices to keep for using again
 
 
-def get_notice():
-    """The admin's two notices: one on the login screen, one inside the app."""
-    row = query_one("SELECT value FROM app_settings WHERE setting = 'notice'")
-    notice = dict(NOTICE_DEFAULT)
-    if row:
-        try:
-            notice.update({k: v for k, v in json.loads(row["value"]).items() if k in NOTICE_DEFAULT})
-        except (TypeError, ValueError, AttributeError):
-            pass
-    notice["login_text"] = (notice.get("login_text") or "").strip()
-    notice["app_text"] = (notice.get("app_text") or "").strip()
-    notice["login_on"] = bool(notice["login_on"] and notice["login_text"])
-    notice["app_on"] = bool(notice["app_on"] and notice["app_text"])
-    if notice["audience"] not in {"everyone", "drivers"}:
-        notice["audience"] = "everyone"
-    notice["regions"] = [int(r) for r in notice.get("regions") or [] if str(r).isdigit()]
-    notice["app_id"] = hashlib.sha1(notice["app_text"].encode("utf-8")).hexdigest()[:10]
-    return notice
+def read_setting(name, kind):
+    """A saved setting kept as JSON, or None if there isn't one of this kind (dict or list)."""
+    row = query_one("SELECT value FROM app_settings WHERE setting = ?", (name,))
+    try:
+        value = json.loads(row["value"]) if row else None
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, kind) else None
 
 
-def save_notice(notice):
-    value = json.dumps({key: notice[key] for key in NOTICE_DEFAULT})
+def save_setting(name, value, log=None):
     execute(
-        "INSERT INTO app_settings (setting, value) VALUES ('notice', ?) "
+        "INSERT INTO app_settings (setting, value) VALUES (?, ?) "
         "ON CONFLICT (setting) DO UPDATE SET value = excluded.value",
-        (value,),
+        (name, json.dumps(value)),
+        log=log,
     )
 
 
+def get_login_notice():
+    """The admin's message on the login screen."""
+    saved = read_setting("notice", dict) or {}
+    text = (saved.get("login_text") or "").strip()
+    return {"text": text, "on": bool(saved.get("login_on") and text)}
+
+
 def login_notice():
-    notice = get_notice()
-    return notice["login_text"] if notice["login_on"] else None
+    notice = get_login_notice()
+    return notice["text"] if notice["on"] else None
 
 
-def app_notice_for(user):
-    """The in-app notice for this person, as {"text", "id"}, or None."""
-    notice = get_notice()
-    if not user or not notice["app_on"]:
-        return None
-    if notice["audience"] == "drivers" and user["role"] != "driver":
-        return None
-    if notice["regions"] and user["role"] in {"driver", "depot"}:
-        # Drivers: the region of the depot they're running from today (else their home depot).
-        # Depot staff: the regions of the depots they look after. Dispatch and admins see it anyway.
-        group_of = {row["id"]: row["group_id"] for row in depot_options(active_only=False)}
-        if user["role"] == "driver":
-            depot_id = (session.get("shift_profile") or {}).get("depot_id") or user["home_depot_id"]
-            mine = {group_of.get(depot_id)}
-        else:
-            mine = {group_of.get(row["depot_id"]) for row in query_all("SELECT depot_id FROM user_depots WHERE user_id = ?", (user["id"],))}
-        if not mine & set(notice["regions"]):
-            return None
-    return {"text": notice["app_text"], "id": notice["app_id"]}
+def driver_notices():
+    """Dispatch's notices for drivers, newest first, on or taken down.
+
+    Each is for every driver ("everyone"), or for whole regions and/or single depots.
+    """
+    saved = read_setting("driver_notices", list)
+    if saved is None:
+        # Admins used to set one message for everyone or for chosen regions: carry it over.
+        old = read_setting("notice", dict) or {}
+        text = (old.get("app_text") or "").strip()
+        saved = [{
+            "id": "carried-over", "text": text, "on": bool(old.get("app_on")),
+            "everyone": not old.get("regions"), "regions": old.get("regions") or [], "depots": [], "by": "", "at": "",
+        }] if text else []
+    return describe_notices(saved)
+
+
+def describe_notices(saved):
+    """Add who each notice reaches, leaving out regions and depots that no longer exist."""
+    regions = {group["id"]: group["name"] for group in group_options(active_only=False)}
+    depots = {depot["id"]: depot for depot in depot_options(active_only=False)}
+    notices = []
+    for item in saved:
+        notice = {key: item.get(key) for key in ("id", "text", "on", "everyone", "by", "at")}
+        # A deleted region or depot simply drops off. That never turns into "every driver".
+        notice["regions"] = [i for i in regions if i in (item.get("regions") or [])]
+        notice["depots"] = [i for i in depots if i in (item.get("depots") or [])]
+        # Every region it reaches, so a board can show the notices that matter to it.
+        notice["in_regions"] = [i for i in regions if i in notice["regions"] or i in {depots[d]["group_id"] for d in notice["depots"]}]
+        notice["where"] = notice_where(notice, regions, depots)
+        notices.append(notice)
+    return notices
+
+
+def notice_where(notice, regions, depots, only_region=None):
+    """Who a notice is for, in words. only_region: just the part about that region."""
+    if notice["everyone"]:
+        return "Every driver"
+    names = [f"All of {regions[i]}" for i in notice["regions"] if only_region in (None, i)]
+    names += [depots[i]["name"] for i in notice["depots"] if only_region in (None, depots[i]["group_id"])]
+    return ", ".join(names) or "Nobody (its depot was removed)"
+
+
+def save_driver_notices(notices, log=None):
+    keep = ("id", "text", "on", "everyone", "regions", "depots", "by", "at")
+    taken_down = [notice["id"] for notice in notices if not notice["on"]]
+    dropped = set(taken_down[DRIVER_NOTICES_KEPT:])
+    save_setting("driver_notices", [{key: notice[key] for key in keep} for notice in notices if notice["id"] not in dropped], log)
+
+
+def notices_on_board(notices, group_ids):
+    """The notices that reach these regions (no regions = all of them)."""
+    wanted = {int(i) for i in group_ids if str(i).isdecimal()}
+    return [n for n in notices if not wanted or n["everyone"] or wanted & set(n["in_regions"])]
+
+
+def app_notices_for(user):
+    """What this person sees at the top of their screen: a list of texts, newest first.
+
+    Drivers: notices for the depot they're running from today (else their home depot).
+    Depot staff: notices for the depots they look after. Dispatch manages them from the board.
+    """
+    if not user or user["role"] not in {"driver", "depot"}:
+        return []
+    showing = [notice for notice in driver_notices() if notice["on"]]
+    if not showing:
+        return []
+    if user["role"] == "driver":
+        mine = {(session.get("shift_profile") or {}).get("depot_id") or user["home_depot_id"]}
+    else:
+        mine = {row["depot_id"] for row in query_all("SELECT depot_id FROM user_depots WHERE user_id = ?", (user["id"],))}
+    my_regions = {depot["group_id"] for depot in depot_options(active_only=False) if depot["id"] in mine}
+    return [
+        notice["text"] for notice in showing
+        if notice["everyone"] or mine & set(notice["depots"]) or my_regions & set(notice["regions"])
+    ]
 
 
 def render_page(title, body, **context):
@@ -2802,7 +2882,7 @@ def render_page(title, body, **context):
         body=render_template_string(body, **context),
         user=user,
         new_feedback=new_feedback,
-        app_notice=app_notice_for(user),
+        app_notices=app_notices_for(user),
         push_key=app.config["VAPID_PUBLIC_KEY"] if push_enabled() else "",
     )
 
@@ -5036,6 +5116,7 @@ def dispatch_dashboard():
         </details>
         <button id="multi-select-toggle" class="btn ghost compact" type="button" title="Tick requests to delete them">Select</button>
         <a class="btn compact" href="{{ url_for('dispatch_messages', group_id=selected_group_set|sort) }}">Message a driver</a>
+        <a class="btn ghost compact" href="{{ url_for('dispatch_notices', group_id=selected_group_set|sort) }}" title="Messages at the top of drivers' screens, for a region or a depot">Driver notices{% if notices_on %} <span class="tab-count warn">{{ notices_on }} on</span>{% endif %}</a>
         <a class="btn ghost compact" href="{{ url_for('dispatch_drivers') }}" title="Who's on the app now, and who'll get a notification"><span class="reach-dot app"></span>Drivers on now: {{ drivers_on }}</a>
         <span class="live-indicator" id="dispatch-live-status">Live</span>
       </div>
@@ -5369,6 +5450,7 @@ def dispatch_dashboard():
         desk_hours=int(app.config["DESK_HOURS"]) if app.config["DESK_HOURS"] == int(app.config["DESK_HOURS"]) else app.config["DESK_HOURS"],
         push_on=push_enabled(),
         drivers_on=drivers_on_now_count(),
+        notices_on=sum(1 for notice in notices_on_board(driver_notices(), selected_group_set) if notice["on"]),
         access_requests=pending_access_requests(selected_group_set),
         # PC pop-up data rides inside the board page and its refresh, because some
         # work PCs block every other kind of request from the page.
@@ -6378,6 +6460,217 @@ def dispatch_messages():
     )
 
 
+def notice_log(direction, event, notice):
+    """Audit log lines for a notice: one for each region it's for, so it shows on each region's log."""
+    regions = {group["id"]: group["name"] for group in group_options(active_only=False)}
+    depots = {depot["id"]: depot for depot in depot_options(active_only=False)}
+    lines = []
+    for region_id in [None] if notice["everyone"] or not notice["in_regions"] else notice["in_regions"]:
+        where = notice_where(notice, regions, depots, region_id)
+        about = {"dispatcher_group_name": regions.get(region_id)}
+        if direction == "out":
+            about["driver_name"] = "every driver" if notice["everyone"] else f"drivers: {where}"
+        else:
+            event = f"Took down a notice ({where})"
+        lines.append(audit_entry(direction, event, notice["text"], about))
+    return lines
+
+
+@app.route("/dispatch/notices", methods=["GET", "POST"])
+@roles_required("dispatch", "admin")
+def dispatch_notices():
+    """Messages at the top of drivers' screens, for whole regions or single depots."""
+    user = current_user()
+    notices = driver_notices()
+    editing = next((n for n in notices if n["id"] == request.values.get("edit")), None)
+    regions = region_scope(user, "dispatch_notices", edit=editing["id"] if editing else None)
+    form = editing or {"text": "", "everyone": False, "regions": [], "depots": []}
+    max_length = max(DRIVER_NOTICE_MAX_LENGTH, len(form["text"]))  # a carried-over one may be longer
+    problem = ""
+    if request.method == "POST":
+        everyone = bool(request.form.get("everyone"))
+        region_ids = [] if everyone else valid_group_ids(request.form.getlist("region"))
+        depot_ids = [] if everyone else [
+            depot["id"] for depot in depot_options()
+            if str(depot["id"]) in request.form.getlist("depot") and depot["group_id"] not in region_ids
+        ]
+        form = {
+            "text": request.form.get("text", "").replace("\r\n", "\n").strip(),
+            "everyone": everyone, "regions": region_ids, "depots": depot_ids,
+        }
+        if not form["text"]:
+            problem = "Type the notice first."
+        elif len(form["text"]) > max_length:
+            problem = f"Please keep notices under {max_length} characters."
+        elif not (everyone or region_ids or depot_ids):
+            problem = "Choose who sees it."
+        else:
+            notice_id = editing["id"] if editing else os.urandom(6).hex()
+            notice = describe_notices([{**form, "id": notice_id, "on": True, "by": user["display_name"], "at": now_iso()}])[0]
+            others = [n for n in notices if n["id"] != notice_id]
+            save_driver_notices([notice, *others], log=notice_log("out", "Notice", notice))
+            flash(f"Showing to: {notice['where']}. It stays up until you take it down.")
+            return redirect(region_scope(user, "dispatch_notices")["here_url"])
+    # The regions on the board, plus any others the notice being changed is already for.
+    shown = [
+        {**group, "depots": [depot for depot in depot_options() if depot["group_id"] == group["id"]]}
+        for group in rows_to_dicts(group_options())
+        if regions["all"] or group["id"] in regions["ids"] or (editing and group["id"] in editing["in_regions"])
+    ]
+    for group in shown:
+        group["open"] = len(shown) <= 2 or any(depot["id"] in form["depots"] for depot in group["depots"])
+    here = notices_on_board(notices, regions["ids"])
+    for notice in here:
+        notice["when"] = format_local_datetime(notice["at"])
+    body = """
+    <section class="hero">
+      <div>
+        <h1>Driver notices</h1>
+        <p>A notice sits at the top of the driver's screen until you take it down. To reach just one driver, <a href="{{ url_for('dispatch_messages') }}">send a message</a> instead.</p>
+      </div>
+      <a class="btn ghost" href="{{ url_for('dispatch_dashboard') }}">Back to board</a>
+    </section>
+    {% include "region_switch" %}
+    {% macro notice_card(notice) %}
+      <article class="item notice-card">
+        <p class="notice-words">{{ notice.text }}</p>
+        <div class="notice-for">{{ notice.where }}</div>
+        <div class="meta">{% if notice.by %}{{ notice.by }} · {{ notice.when }}{% else %}Set in Admin{% endif %}</div>
+        <div class="notice-actions">
+          {% if notice.on %}
+            <form method="post" action="{{ url_for('dispatch_notice_action', notice_id=notice.id, action='down') }}"><input type="hidden" name="return_to" value="{{ done_url }}"><button class="btn red compact" type="submit">Take down</button></form>
+          {% else %}
+            <form method="post" action="{{ url_for('dispatch_notice_action', notice_id=notice.id, action='up') }}"><input type="hidden" name="return_to" value="{{ done_url }}"><button class="btn compact" type="submit">Show again</button></form>
+          {% endif %}
+          <a class="btn ghost compact" href="{{ url_for('dispatch_notices', edit=notice.id, group_id=request.args.getlist('group_id'), regions='all' if regions.label and regions.all else None) }}">Change</a>
+          {% if not notice.on %}
+            <form method="post" action="{{ url_for('dispatch_notice_action', notice_id=notice.id, action='delete') }}"><input type="hidden" name="return_to" value="{{ done_url }}"><button class="btn ghost compact" type="submit">Delete</button></form>
+          {% endif %}
+        </div>
+      </article>
+    {% endmacro %}
+    <div class="grid two notices-page">
+      <section class="panel">
+        <h2>{{ 'Change notice' if editing else 'New notice' }}</h2>
+        <form method="post" id="notice-form" action="{{ regions.here_url }}">
+          {% if editing %}<input type="hidden" name="edit" value="{{ editing.id }}">{% endif %}
+          <div class="field">
+            <label for="notice-text">Notice</label>
+            <textarea id="notice-text" name="text" rows="3" maxlength="{{ max_length }}" required placeholder="For example: Factory is full. Wait at the gate until you're called.">{{ form.text }}</textarea>
+          </div>
+          <div class="field">
+            <label>Who sees it</label>
+            {% if regions.all or form.everyone %}
+              <label class="notice-all"><input type="checkbox" name="everyone" value="1" id="notice-everyone" data-label="Every driver" {% if form.everyone %}checked{% endif %}> Every driver, every region</label>
+            {% endif %}
+            <div class="notice-regions{{ ' many' if shown|length > 2 }}">
+            {% for region in shown %}
+              <div class="notice-region">
+                <label class="notice-all"><input type="checkbox" name="region" value="{{ region.id }}" data-label="All of {{ region.name }}" {% if region.id in form.regions %}checked{% endif %}> All of {{ region.name }}</label>
+                {% if region.depots %}
+                  <details {% if region.open %}open{% endif %}>
+                    <summary>Or pick depots ({{ region.depots|length }})</summary>
+                    <div class="notice-depots">
+                      {% for depot in region.depots %}<label class="chip"><input type="checkbox" name="depot" value="{{ depot.id }}" data-label="{{ depot.name }}" {% if depot.id in form.depots %}checked{% endif %}> {{ depot.name }}</label>{% endfor %}
+                    </div>
+                  </details>
+                {% endif %}
+              </div>
+            {% endfor %}
+            </div>
+          </div>
+          <p class="notice-will" id="notice-will" role="status">{{ problem }}</p>
+          <div class="notice-actions">
+            <button class="btn" type="submit">{{ 'Save and show' if editing else 'Show to drivers' }}</button>
+            {% if editing %}<a class="btn ghost" href="{{ done_url }}">Cancel</a>{% endif %}
+          </div>
+        </form>
+      </section>
+      <section class="panel">
+        <h2>Showing now</h2>
+        <div class="list">
+          {% for notice in here if notice.on %}{{ notice_card(notice) }}{% else %}<div class="item"><p style="margin:0">No notices showing{{ ' for your board' if not regions.all else '' }}.</p></div>{% endfor %}
+        </div>
+        {% set down = here|rejectattr('on')|list %}
+        {% if down %}
+          <details class="notice-down">
+            <summary>Taken down ({{ down|length }})</summary>
+            <div class="list">{% for notice in down %}{{ notice_card(notice) }}{% endfor %}</div>
+          </details>
+        {% endif %}
+      </section>
+    </div>
+    <script>
+      (function () {
+        const form = document.getElementById("notice-form");
+        const will = document.getElementById("notice-will");
+        const everyone = document.getElementById("notice-everyone");
+        const areas = [...form.querySelectorAll(".notice-region")];
+        // "All of a region" covers its depots, so they can't be ticked separately.
+        function update() {
+          const all = Boolean(everyone && everyone.checked);
+          const names = all ? [everyone.dataset.label] : [];
+          areas.forEach((area) => {
+            const region = area.querySelector("input[name=region]");
+            region.disabled = all;
+            if (!all && region.checked) names.push(region.dataset.label);
+            area.querySelectorAll("input[name=depot]").forEach((depot) => {
+              depot.disabled = all || region.checked;
+              if (!depot.disabled && depot.checked) names.push(depot.dataset.label);
+            });
+          });
+          will.textContent = names.length ? "Will show to: " + names.join(", ") : "";
+          will.classList.remove("problem");
+          return names.length;
+        }
+        form.addEventListener("change", update);
+        form.addEventListener("submit", (event) => {
+          if (update()) return;
+          event.preventDefault();
+          will.textContent = "Choose who sees it.";
+          will.classList.add("problem");
+        });
+        if (will.textContent) will.classList.add("problem"); else update();
+      })();
+    </script>
+    """
+    return render_page(
+        "Driver notices",
+        body,
+        regions=regions,
+        editing=editing,
+        form=form,
+        problem=problem,
+        shown=shown,
+        here=here,
+        max_length=max_length,
+        done_url=region_scope(user, "dispatch_notices")["here_url"],
+    )
+
+
+@app.route("/dispatch/notices/<notice_id>/<action>", methods=["POST"])
+@roles_required("dispatch", "admin")
+def dispatch_notice_action(notice_id, action):
+    if action not in {"up", "down", "delete"}:
+        abort(404)
+    notices = driver_notices()
+    notice = next((n for n in notices if n["id"] == notice_id), None)
+    others = [n for n in notices if n["id"] != notice_id]
+    if not notice:
+        flash("That notice has already been deleted.")
+    elif action == "delete" and not notice["on"]:
+        save_driver_notices(others)
+        flash("Notice deleted.")
+    elif action == "down" and notice["on"]:
+        save_driver_notices([{**notice, "on": False}, *others], log=notice_log("action", "", notice))
+        flash("Notice taken down.")
+    elif action == "up" and not notice["on"]:
+        notice = {**notice, "on": True, "by": current_user()["display_name"], "at": now_iso()}
+        save_driver_notices([notice, *others], log=notice_log("out", "Notice", notice))
+        flash(f"Showing to: {notice['where']}. It stays up until you take it down.")
+    return redirect(safe_return_path(request.form.get("return_to")) or url_for("dispatch_notices"))
+
+
 @app.route("/dispatch/drivers")
 @roles_required("dispatch", "admin", "depot")
 def dispatch_drivers():
@@ -6989,29 +7282,15 @@ def admin_dashboard():
 
     <details class="panel notice-panel">
       <summary>
-        <strong>Notices to users</strong>
-        <span class="status-badge {{ 'active' if notice.login_on else '' }}">Login screen: {{ 'On' if notice.login_on else 'Off' }}</span>
-        <span class="status-badge {{ 'active' if notice.app_on else '' }}">In the app: {{ 'On' if notice.app_on else 'Off' }}{% if notice.app_on and notice.regions %} · {{ groups_all|selectattr('id', 'in', notice.regions)|map(attribute='name')|join(', ') }}{% endif %}</span>
+        <strong>Login screen message</strong>
+        <span class="status-badge {{ 'active' if notice.on else '' }}">{{ 'On' if notice.on else 'Off' }}</span>
       </summary>
       <form method="post" action="{{ url_for('admin_save_notice') }}">
-        <div class="notice-where">
-          <div class="notice-box">
-            <h3>On the login screen</h3>
-            <label class="switch-row"><input type="checkbox" name="login_on" {% if notice.login_on %}checked{% endif %}> <span><strong>Show it</strong><small>Everyone opening the app sees it before logging in.</small></span></label>
-            <div class="field"><textarea name="login_text" maxlength="500" rows="3" aria-label="Login screen message" placeholder="Welcome to the testing team! Log in with your driver number.">{{ notice.login_text }}</textarea></div>
-          </div>
-          <div class="notice-box">
-            <h3>Once logged in</h3>
-            <label class="switch-row"><input type="checkbox" name="app_on" {% if notice.app_on %}checked{% endif %}> <span><strong>Show it</strong><small>A blue bar at the top of every page. It stays there until you switch it off.</small></span></label>
-            <div class="field"><textarea name="app_text" maxlength="500" rows="3" aria-label="In-app message" placeholder="For now the app only works when Nick is dispatching. Anything urgent, phone Dispatch as usual.">{{ notice.app_text }}</textarea></div>
-            <div class="field"><label for="notice-audience">Who sees it</label><select id="notice-audience" name="audience"><option value="everyone" {% if notice.audience == 'everyone' %}selected{% endif %}>Everyone</option><option value="drivers" {% if notice.audience == 'drivers' %}selected{% endif %}>Drivers only</option></select></div>
-            <div class="field"><label>Only in these regions</label>
-              <div class="choice-tiles">{% for group in groups_all if group.active %}<label class="chip"><input type="checkbox" name="region" value="{{ group.id }}" style="width:auto;min-height:0;" {% if group.id in notice.regions %}checked{% endif %}> {{ group.name }}</label>{% endfor %}</div>
-              <small class="small">Tick none for all regions. Drivers get it if they're running from a depot in a ticked region today; depot staff if they look after one. Dispatch and admins always see it.</small></div>
-          </div>
-        </div>
-        <button class="btn" type="submit">Save notices</button>
+        <label class="switch-row"><input type="checkbox" name="login_on" {% if notice.on %}checked{% endif %}> <span><strong>Show it</strong><small>Everyone opening the app sees it before logging in.</small></span></label>
+        <div class="field"><textarea name="login_text" maxlength="500" rows="3" aria-label="Login screen message" placeholder="Welcome to the testing team! Log in with your driver number.">{{ notice.text }}</textarea></div>
+        <button class="btn" type="submit">Save message</button>
       </form>
+      <p class="small notice-moved">Messages for drivers once they're logged in are now on the Dispatch board: <a href="{{ url_for('dispatch_notices') }}">Driver notices</a>.</p>
     </details>
 
     <nav class="admin-tabs" id="admin-tabs">
@@ -7355,7 +7634,7 @@ def admin_dashboard():
         desk_profiles=desk_profile_options(active_only=False),
         pending_by_depot=pending_by_depot,
         access_requests=pending_access_requests(),
-        notice=get_notice(),
+        notice=get_login_notice(),
     )
 
 
@@ -7363,35 +7642,18 @@ def admin_dashboard():
 @login_required
 def current_notice():
     """Open pages check this every 30 seconds so a new notice shows without a reload."""
-    notice = app_notice_for(current_user())
-    return jsonify(text=notice["text"] if notice else None)
+    texts = app_notices_for(current_user())
+    # "text" is for pages that were already open when the app was updated.
+    return jsonify(texts=texts, text="\n\n".join(texts) or None)
 
 
 @app.route("/admin/notice", methods=["POST"])
 @roles_required("admin")
 def admin_save_notice():
-    form = request.form
-    notice = {
-        "login_text": form.get("login_text", "").strip()[:500],
-        "login_on": bool(form.get("login_on")),
-        "app_text": form.get("app_text", "").strip()[:500],
-        "app_on": bool(form.get("app_on")),
-        "audience": form.get("audience") if form.get("audience") in {"everyone", "drivers"} else "everyone",
-        "regions": [int(r) for r in form.getlist("region") if r.isdigit()],
-    }
-    save_notice(notice)
-    saved = get_notice()
-    parts = []
-    parts.append("Login screen message is " + ("on." if saved["login_on"] else "off."))
-    if saved["app_on"]:
-        names = [g["name"] for g in group_options(active_only=False) if g["id"] in saved["regions"]]
-        who = "drivers" if saved["audience"] == "drivers" else "everyone"
-        parts.append(f"In-app message is on for {who}" + (f" in {', '.join(names)}." if names else "."))
-    else:
-        parts.append("In-app message is off.")
-    if (notice["login_on"] and not notice["login_text"]) or (notice["app_on"] and not notice["app_text"]):
-        parts.append("An empty message stays off.")
-    flash(" ".join(parts))
+    text = request.form.get("login_text", "").strip()[:500]
+    on = bool(request.form.get("login_on"))
+    save_setting("notice", {**(read_setting("notice", dict) or {}), "login_text": text, "login_on": on})
+    flash("Login screen message is " + ("on." if on and text else "off.") + (" An empty message stays off." if on and not text else ""))
     return redirect(url_for("admin_dashboard"))
 
 
