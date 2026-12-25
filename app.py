@@ -2153,6 +2153,8 @@ BASE_TEMPLATE = """
   .pc-push-last{flex-basis:100%;margin:-4px 0 0}
   .pc-push-warn{flex-basis:100%;background:#fef3c7;border:1px solid #fcd34d;color:#78350f;border-radius:8px;padding:10px 12px;font-size:14px;line-height:1.45}
   .pc-push-warn strong{display:block}
+  .pc-push-board{flex-basis:100%;line-height:1.45}
+  .pc-push-board .link-btn{display:block;text-align:left;padding:4px 0 0}
   .pc-push-stay{flex-basis:100%;color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .pc-push-stay select{width:auto;min-height:34px;padding:4px 8px;font-size:14px}
   .pc-push-warn code{background:#fff;border-radius:4px;padding:1px 5px}
@@ -2551,7 +2553,7 @@ BASE_TEMPLATE = """
   html[data-theme=dark] .feedback-kinds label{border:1px solid var(--line,#3a4659)}
   html[data-theme=dark] .feedback-kinds label:has(input:checked){background:#172a46;color:#93c5fd}
   html[data-theme=dark] .pick-row,html[data-theme=dark] .roster td{border-bottom-color:#2c3a4e}
-  html[data-theme=dark] .people-group > summary::after,html[data-theme=dark] details.roster-group summary h2::after{color:#93c5fd}
+  html[data-theme=dark] .pc-push-board .link-btn,html[data-theme=dark] .people-group > summary::after,html[data-theme=dark] details.roster-group summary h2::after{color:#93c5fd}
   html[data-theme=dark] .audit-tag{background:#2a3547;color:#cbd5e1}
   html[data-theme=dark] .audit-tag.in{background:#1c3557;color:#93c5fd}
   html[data-theme=dark] .audit-tag.out{background:#17362a;color:#86efac}
@@ -4464,6 +4466,7 @@ def dispatch_dashboard():
     active_requests = [item for item in requests if item["status"] != "done"]
     done_requests = [item for item in requests if item["status"] == "done"]
     visible_requests = requests if view_mode == "full" else active_requests
+    board_regions = [{"id": g["id"], "name": g["name"]} for g in group_options() if str(g["id"]) in selected_group_set]
     dense_body = """
     {% macro request_table(rows, title='') %}
       {% if title %}<h2 style="margin: 16px 0 8px;">{{ title }}</h2>{% endif %}
@@ -4571,6 +4574,7 @@ def dispatch_dashboard():
       <button class="btn ghost" type="button" id="pc-push-off" hidden>Turn off</button>
       <div class="pc-push-last small" id="pc-push-last" hidden></div>
       <div class="pc-push-warn" id="pc-push-warn" hidden></div>
+      <div class="pc-push-board small" id="pc-push-board" hidden>Your board is showing <strong id="pc-push-board-names"></strong>. <button class="link-btn" type="button" id="pc-push-match">Notify me about that instead</button></div>
       <label class="pc-push-stay small" id="pc-push-stay-wrap" hidden>Pop-ups stay on screen for
         <select id="pc-push-stay">
           <option value="5">5 seconds</option>
@@ -4584,10 +4588,10 @@ def dispatch_dashboard():
     <div class="modal-backdrop" id="pc-push-modal">
       <div class="modal">
         <div class="item-head"><h2>PC notifications</h2><button class="btn ghost" type="button" id="pc-push-cancel">Cancel</button></div>
-        <p>Which regions should this computer notify you about? Keep this board open in a tab (it can be in the background or minimised). Notifications switch off by themselves after {{ desk_hours }} hours.</p>
+        <p>{% if board_regions %}The regions on your board are ticked. Change them if you need to.{% else %}Which regions should this computer notify you about?{% endif %} Keep this board open in a tab (it can be in the background or minimised). Notifications switch off by themselves after {{ desk_hours }} hours.</p>
         <div class="region-tiles" id="pc-push-regions">
           {% for group in groups %}
-            <label class="region-tile"><input type="checkbox" value="{{ group.id }}" data-name="{{ group.name }}" {% if group.id in desk_defaults %}checked{% endif %}> {{ group.name }}</label>
+            <label class="region-tile"><input type="checkbox" value="{{ group.id }}" data-name="{{ group.name }}" {% if group.id in notify_defaults %}checked{% endif %}> {{ group.name }}</label>
           {% endfor %}
         </div>
         <label class="region-tile" style="margin-top:10px;"><input type="checkbox" id="pc-push-sound" checked> Play a sound too</label>
@@ -4621,6 +4625,8 @@ def dispatch_dashboard():
         const last = document.getElementById("pc-push-last");
         const warn = document.getElementById("pc-push-warn");
         const PAUSE = "qd-pc-alerts-paused";
+        const BOARD = {{ board_regions|tojson }};  // the regions this board is showing (none = everything)
+        const boardNote = document.getElementById("pc-push-board");
         let unread = 0, audio = null, checking = false, lastTick = 0;
         const LOG = "qd-pc-alerts-log";
         let hiddenTicks = 0, lastWorkerTick = 0, checkStarted = 0;
@@ -4858,8 +4864,28 @@ def dispatch_dashboard():
           }
         }
 
+        // Notifications never move to other regions by themselves (someone may only be having a
+        // quick look at another board), so say when they differ and offer to match them.
+        function showBoardNote(current) {
+          const same = (a, b) => a.map(String).sort().join() === b.map(String).sort().join();
+          boardNote.hidden = !current || !BOARD.length || same(current.groups, BOARD.map((region) => region.id));
+          document.getElementById("pc-push-board-names").textContent = BOARD.map((region) => region.name).join(", ");
+        }
+        document.getElementById("pc-push-match").addEventListener("click", () => {
+          const current = settings();
+          if (!current) { render(); return; }
+          current.groups = BOARD.map((region) => String(region.id));
+          current.names = BOARD.map((region) => region.name);
+          localStorage.setItem(STORE, JSON.stringify(current));
+          primeNext = true;  // what's already waiting there is on the board
+          latest = null;
+          syncCookie();
+          render();
+        });
+
         function render() {
           const current = settings();
+          boardNote.hidden = true;
           if (!supported()) {
             text.innerHTML = "<strong>PC notifications: off</strong>This browser can't show notifications.";
             on.hidden = off.hidden = test.hidden = true; return;
@@ -4882,10 +4908,17 @@ def dispatch_dashboard():
             last.hidden = true; stayWrap.hidden = true;
             if (bellMenu) bellMenu.classList.remove("on");
           }
+          showBoardNote(current);
           showPause();
         }
 
-        on.addEventListener("click", () => { if (bellMenu) bellMenu.open = false; note.textContent = ""; unlockSound(); modal.style.display = "flex"; });
+        on.addEventListener("click", () => {
+          if (bellMenu) bellMenu.open = false;
+          note.textContent = ""; unlockSound();
+          // Always start from the board's regions, not from ticks left over from last time.
+          document.querySelectorAll("#pc-push-regions input").forEach((box) => { box.checked = box.defaultChecked; });
+          modal.style.display = "flex";
+        });
         document.getElementById("pc-push-cancel").addEventListener("click", () => { modal.style.display = "none"; });
         document.getElementById("pc-push-confirm").addEventListener("click", async () => {
           const boxes = [...document.querySelectorAll("#pc-push-regions input:checked")];
@@ -5329,7 +5362,10 @@ def dispatch_dashboard():
         desk=desk,
         desk_names=[g["name"] for g in group_options() if desk and g["id"] in desk["group_ids"]],
         desk_until=desk_expires_at(desk["started_at"]) if desk else "",
-        desk_defaults=default_desk_group_ids(user),
+        board_regions=board_regions,
+        # PC notifications start with the board's regions. If the board shows everything,
+        # they start with the person's usual ones.
+        notify_defaults=[region["id"] for region in board_regions] or default_desk_group_ids(user),
         desk_hours=int(app.config["DESK_HOURS"]) if app.config["DESK_HOURS"] == int(app.config["DESK_HOURS"]) else app.config["DESK_HOURS"],
         push_on=push_enabled(),
         drivers_on=drivers_on_now_count(),

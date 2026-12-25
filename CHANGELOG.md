@@ -1,5 +1,10 @@
 # Change log
 
+## PC notifications start with your board's regions
+
+- **Turn on** in the bell menu now opens with the regions **on your board** already ticked, including every region on a desk. You can still change them before turning notifications on.
+- If notifications are on and you move the board to other regions, the bell menu says so and offers **Notify me about that instead**. They never switch by themselves, so a quick look at another board can't make you miss requests from your own.
+
 ## Deleted regions stay deleted, shorter lists, messages for your board
 
 - **Fixed: deleted regions came back** (for example "Lower South/Upper North"). Each time the app restarted or was updated, it re-added anything missing from its built-in starter list. That list is now only used for a brand-new database. The same fix covers deleted or renamed **depots, request buttons and desks**, and regions taken off a desk.

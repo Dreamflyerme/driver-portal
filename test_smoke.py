@@ -1722,6 +1722,48 @@ class TypedTextIsSafeTest(PortalTestCase):
             self.assertNotIn("&amp;lt;", page, name)  # and it isn't made safe twice, which would look wrong
 
 
+class NotifyRegionsTest(PortalTestCase):
+    """The PC notifications box starts with the regions on the board ticked."""
+
+    def setUp(self):
+        super().setUp()
+        self.groups = {g["name"]: g["id"] for g in portal.group_options()}
+        self.dispatch = portal.app.test_client()
+        self.dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
+
+    def ticked(self, **query):
+        page = self.dispatch.get("/dispatch", query_string=query).get_data(as_text=True)
+        box = page.split('id="pc-push-regions"')[1].split('id="pc-push-sound"')[0]
+        names = {part.split('data-name="')[1].split('"')[0] for part in box.split("<label")[1:-1] if " checked>" in part}
+        return page, names
+
+    def test_ticks_the_boards_regions(self):
+        self.assertEqual(self.ticked(group_id=self.groups["Clandeboye"])[1], {"Clandeboye"})
+        page, names = self.ticked(group_id=[self.groups["Clandeboye"], self.groups["Darfield"]])
+        self.assertEqual(names, {"Clandeboye", "Darfield"})
+        self.assertIn("The regions on your board are ticked", page)
+
+    def test_ticks_every_region_on_a_desk(self):
+        desk = portal.execute("INSERT INTO desk_profiles (name, active) VALUES ('My desk', 1)")
+        for name in ("Clandeboye", "Darfield"):
+            portal.execute("INSERT INTO desk_profile_groups (desk_profile_id, dispatcher_group_id) VALUES (?, ?)", (desk, self.groups[name]))
+        self.assertEqual(self.ticked(profile_id=desk)[1], {"Clandeboye", "Darfield"})
+
+    def test_the_board_wins_over_what_was_ticked_last_time(self):
+        self.dispatch.post("/dispatch/start", data={"group_id": self.groups["Darfield"]})
+        self.dispatch.post("/dispatch/off-duty")
+        self.assertEqual(self.ticked(group_id=self.groups["Clandeboye"])[1], {"Clandeboye"})
+
+    def test_a_board_showing_everything_uses_the_usual_regions(self):
+        admin = portal.app.test_client()
+        admin.post("/login", data={"username": "admin", "password": "admin123"})
+        self.dispatch = admin
+        page, names = self.ticked()
+        self.assertEqual(names, set())
+        self.assertIn("Which regions should this computer notify you about?", page)
+        self.assertIn("const BOARD = [];", page)
+
+
 class InstallGuideTest(PortalTestCase):
     def test_install_guide_is_public_and_linked_from_login(self):
         client = portal.app.test_client()
