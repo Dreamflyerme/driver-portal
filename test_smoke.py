@@ -977,7 +977,7 @@ class BoardAccessRequestTest(PortalTestCase):
         self.assertIn("Drivers asking for access", board)
         self.assertIn("Amanda Gill", board)
         self.assertNotIn("Bob North", board)
-        self.assertIn("Bob North", dispatch.get("/dispatch").get_data(as_text=True))
+        self.assertIn("Bob North", dispatch.get("/dispatch?regions=all").get_data(as_text=True))
 
         alerts = dispatch.get("/dispatch/alerts", query_string=[("group_id", groups["Clandeboye"])]).get_json()["requests"]
         self.assertIn("Access request: Amanda Gill", [a["title"] for a in alerts])
@@ -1924,7 +1924,7 @@ class BoardRegionsTest(PortalTestCase):
         # Older lines keep the old name when a region is renamed; the depot still places them.
         portal.execute("UPDATE dispatcher_groups SET name = 'The North' WHERE name = 'Lower South/Upper North'")
         self.assertEqual(log()[1], ["from the north", "Message for Kay", "From 30 days"])
-        self.board()
+        self.dispatch.get("/dispatch?regions=all")
         self.assertEqual(len(log()[1]), 4)
 
     def test_depot_users_have_no_board(self):
@@ -1989,6 +1989,129 @@ class TypedTextIsSafeTest(PortalTestCase):
             self.assertIn("&lt;img src=x onerror=MARK&gt;", page, name)
             self.assertNotIn(bad, page, name)
             self.assertNotIn("&amp;lt;", page, name)  # and it isn't made safe twice, which would look wrong
+
+
+class BoardKeepsRegionsTest(PortalTestCase):
+    """Leaving the board and coming back shows the same regions."""
+
+    def setUp(self):
+        super().setUp()
+        self.groups = {g["name"]: g["id"] for g in portal.group_options()}
+        self.dispatch, self.admin = self.login("demo_dispatch", "dispatch123"), self.login("admin", "admin123")
+        self.desk = portal.query_one("SELECT id FROM desk_profiles WHERE name = 'Central South'")["id"]
+        self.admin_id = portal.query_one("SELECT id FROM users WHERE username = 'admin'")["id"]
+
+    def login(self, username, password):
+        client = portal.app.test_client()
+        client.post("/login", data={"username": username, "password": password})
+        return client
+
+    def showing(self, client, path="/dispatch", **kwargs):
+        """The regions a board shows (empty = everything), and its page."""
+        page = client.get(path, follow_redirects=True, **kwargs).get_data(as_text=True)
+        by_id = {str(i): name for name, i in self.groups.items()}
+        filters = page.split('id="desk-profile-select"')[1].split("Filter</button>")[0]
+        return {by_id[part.split('value="')[1].split('"')[0]] for part in filters.split('name="group_id"')[1:] if "checked>" in part}, page
+
+    def pick(self, client, *names):
+        return self.showing(client, "/dispatch?" + "&".join(f"group_id={self.groups[n]}" for n in names))[0]
+
+    def address(self, page):
+        return json.loads(page.split('history.replaceState(history.state, "", ')[1].split(");")[0])
+
+    def set_desk(self, desk):
+        self.admin.post(f"/admin/users/{self.admin_id}/update", data={"username": "admin", "display_name": "Boss", "role": "admin", "default_desk_profile_id": desk})
+
+    def test_coming_back_keeps_the_regions(self):
+        for client in (self.dispatch, self.admin):
+            self.assertEqual(self.showing(client)[0], set())
+            self.pick(client, "Clandeboye", "Darfield")
+            for page in ("/dispatch/messages", "/dispatch/notices", "/dispatch/drivers", "/audit-log"):
+                self.assertEqual(client.get(page).status_code, 200)
+                self.assertEqual(self.showing(client)[0], {"Clandeboye", "Darfield"}, page)
+        self.admin.get("/admin")
+        kept, page = self.showing(self.admin)
+        self.assertEqual(kept, {"Clandeboye", "Darfield"})
+        self.assertIn(f'<option value="{self.desk}" selected>Central South', page)
+
+    def test_only_regions_are_kept(self):
+        self.showing(self.dispatch, f"/dispatch?group_id={self.groups['Darfield']}&status=done&search=bob")
+        kept, page = self.showing(self.dispatch)
+        self.assertEqual(kept, {"Darfield"})
+        self.assertIn("Showing: <strong>Darfield</strong>", page)  # a leftover search would hide requests
+
+    def test_everything_is_kept_too(self):
+        self.set_desk(self.desk)
+        self.assertEqual(self.showing(self.admin)[0], {"Clandeboye", "Darfield"})
+        self.assertEqual(self.showing(self.admin, "/dispatch?view=active&profile_id=&status=&depot_id=&search=")[0], set())  # unticked them all
+        self.assertEqual(self.showing(self.admin)[0], set())
+        self.pick(self.admin, "Te Rapa")
+        kept, page = self.showing(self.admin, "/dispatch?regions=all")
+        self.assertEqual(kept, set())
+        self.assertIn("My usual regions", page)
+        self.assertEqual(self.showing(self.admin)[0], set())
+
+    def test_two_open_boards_do_not_change_each_other(self):
+        self.pick(self.dispatch, "Clandeboye")
+        first = self.address(self.showing(self.dispatch)[1])
+        everything = self.address(self.showing(self.dispatch, "/dispatch?regions=all&view=full&search=a%26b")[1])
+        self.assertIn("search=a%26b", everything)
+        self.pick(self.dispatch, "Te Rapa")
+        refresh = {"X-Requested-With": "dispatch-refresh"}
+        self.assertEqual(self.showing(self.dispatch, first, headers=refresh)[0], {"Clandeboye"})
+        self.assertEqual(self.showing(self.dispatch, everything, headers=refresh)[0], set())
+        self.assertEqual(self.showing(self.dispatch)[0], {"Te Rapa"})
+        messages = self.dispatch.get(f"/dispatch/messages?group_id={self.groups['Clandeboye']}").get_data(as_text=True)
+        self.assertIn(f'href="/dispatch?group_id={self.groups["Clandeboye"]}">Back to board', messages)
+
+    def test_an_admin_can_have_a_usual_desk(self):
+        self.assertIn('data-for-role="dispatch admin"', self.admin.get("/admin").get_data(as_text=True))
+        self.pick(self.admin, "Te Rapa")
+        self.set_desk(self.desk)
+        self.assertEqual(self.showing(self.admin)[0], {"Clandeboye", "Darfield"})  # straight away
+        self.pick(self.admin, "Te Rapa")
+        self.assertEqual(self.showing(self.admin)[0], {"Te Rapa"})  # and it doesn't get in the way
+        fresh = self.login("admin", "admin123")
+        self.assertIn("My board: Darfield, Clandeboye", fresh.get("/dispatch/messages").get_data(as_text=True))
+        self.assertEqual(self.showing(fresh)[0], {"Clandeboye", "Darfield"})
+        self.set_desk("")
+        self.assertEqual(self.showing(self.login("admin", "admin123"))[0], set())
+
+    def test_saving_usual_regions_on_the_board(self):
+        self.set_desk(self.desk)
+        response = self.admin.post("/dispatch/preferences", data={"group_id": [self.groups["Te Rapa"], 9999]})
+        self.assertEqual(self.showing(self.admin, response.headers["Location"])[0], {"Te Rapa"})
+        self.assertEqual(self.showing(self.login("admin", "admin123"))[0], {"Te Rapa"})  # the latest choice wins
+        self.set_desk(self.desk)
+        self.assertEqual(self.showing(self.login("admin", "admin123"))[0], {"Clandeboye", "Darfield"})
+        driver = self.login("demo_driver", "driver123")
+        driver.post("/dispatch/preferences", data={"group_id": self.groups["Te Rapa"]})
+        self.assertEqual(len(portal.query_all("SELECT * FROM dispatch_preferences")), 1)
+
+    def test_a_tapped_notification_shows_its_region(self):
+        self.pick(self.dispatch, "Clandeboye")
+        with portal.app.test_request_context():
+            links = {name: portal.board_alert_url(name) for name in ("Clandeboye", "Te Rapa", None)}
+        self.assertEqual(self.showing(self.dispatch, links["Clandeboye"])[0], {"Clandeboye"})
+        self.assertEqual(self.showing(self.dispatch, links[None])[0], {"Clandeboye"})
+        self.assertEqual(self.showing(self.dispatch, links["Te Rapa"])[0], {"Clandeboye", "Te Rapa"})
+        self.showing(self.dispatch, "/dispatch?regions=all")
+        self.assertEqual(self.showing(self.dispatch, links["Te Rapa"])[0], set())
+
+    def test_a_phone_starts_its_shift_with_the_regions_confirmed(self):
+        both = {"group_id": [self.groups["Clandeboye"], self.groups["Darfield"]]}
+        self.dispatch.post("/dispatch/start", data=both)
+        self.assertEqual(self.showing(self.dispatch)[0], {"Clandeboye", "Darfield"})
+        self.pick(self.dispatch, "Darfield")
+        self.assertEqual(self.showing(self.dispatch)[0], {"Darfield"})
+        self.dispatch.post("/dispatch/start", data=both)
+        self.assertEqual(self.showing(self.dispatch)[0], {"Clandeboye", "Darfield"})
+
+    def test_a_deleted_region_is_dropped(self):
+        self.pick(self.dispatch, "Te Rapa")
+        portal.execute("UPDATE dispatcher_groups SET active = 0 WHERE name = 'Te Rapa'")
+        self.assertEqual(self.showing(self.dispatch)[0], set())
+        self.assertEqual(self.showing(self.dispatch, "/dispatch?group_id=abc&profile_id=x&also=y")[0], set())
 
 
 class NotifyRegionsTest(PortalTestCase):

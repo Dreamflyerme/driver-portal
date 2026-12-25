@@ -1,5 +1,13 @@
 # Change log
 
+## The board keeps your regions
+
+- Going to Messages, Notices, Admin or anywhere else and then back to **Dispatch** now shows **the regions you had selected**, instead of going back to everything. That lasts until you change them or log out. Status, depot and search still clear, so a forgotten search can't hide requests.
+- **Admins can have usual regions too.** Set a **Usual desk** in Admin > People, or tick regions under "Showing" on the board and press **Save as my usual**. Whichever you did last counts. The board starts with them when you log in.
+- If you have usual regions, "Showing" has **My usual regions** and **Show everything** buttons in place of Clear.
+- Two boards open side by side keep their own regions.
+- Tapping a notification for a region your board isn't showing adds that region, so you always see the request.
+
 ## Notice notifications go to the shift that's on
 
 - A **Driver notice** now notifies only drivers on **the shift that's on now**, so a 10am notice doesn't wake last night's drivers, and an 8pm one doesn't buzz the day shift at home.

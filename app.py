@@ -1308,30 +1308,6 @@ def desk_profile_options(active_only=True):
     return profiles
 
 
-def desk_profile_group_names(profile_id):
-    if not profile_id:
-        return []
-    row = query_one(
-        "SELECT id FROM desk_profiles WHERE id = ? AND active = 1",
-        (profile_id,),
-    )
-    if not row:
-        return []
-    return [
-        group["name"]
-        for group in query_all(
-            """
-            SELECT g.name
-            FROM desk_profile_groups pg
-            JOIN dispatcher_groups g ON g.id = pg.dispatcher_group_id
-            WHERE pg.desk_profile_id = ? AND g.active = 1
-            ORDER BY g.sort_order, g.name
-            """,
-            (profile_id,),
-        )
-    ]
-
-
 BASE_TEMPLATE = """
 <!doctype html>
 <html lang="en">
@@ -4277,28 +4253,66 @@ def default_desk_group_ids(user):
     return [g["id"] for g in group_options() if g["name"] in saved]
 
 
-def remember_board_regions(group_ids):
-    """Note which regions the board is showing, so other pages can show the same ones."""
-    ids = sorted(int(g) for g in group_ids if str(g).isdecimal())
-    if session.get("board_regions") != ids:
-        session["board_regions"] = ids
+def usual_region_ids(user):
+    """The regions this person's board starts with: the ones they're on duty for on this
+    phone, else their usual desk, else the usual regions they saved. Empty means everything."""
+    desk = active_desk()
+    if desk:
+        return valid_group_ids(desk["group_ids"])
+    if user["role"] not in {"dispatch", "admin"}:
+        return []
+    for profile in desk_profile_options():
+        if profile["id"] == user["default_desk_profile_id"]:
+            return valid_group_ids(profile["group_ids"])
+    saved = set(saved_dispatch_group_names(user["id"]))
+    return sorted(group["id"] for group in group_options() if group["name"] in saved)
+
+
+def remember_board_regions(user, group_ids):
+    """Note which regions the board is showing, for other pages and for coming back to it."""
+    now_showing = {"board_regions": sorted(group_ids), "board_usual": usual_region_ids(user)}
+    for key, value in now_showing.items():
+        if session.get(key) != value:
+            session[key] = value
 
 
 def board_region_ids(user):
     """The regions on this person's board (an empty list means the board shows everything)."""
-    if "board_regions" in session:
-        return valid_group_ids(session["board_regions"])
-    # They haven't opened the board since logging in: use what it would open with.
-    desk = active_desk()
-    if desk:
-        return valid_group_ids(desk["group_ids"])
-    if user["role"] != "dispatch":
-        return []
-    for profile in desk_profile_options():
-        if profile["id"] == user["default_desk_profile_id"]:
-            return profile["group_ids"]
-    saved = set(saved_dispatch_group_names(user["id"]))
-    return [group["id"] for group in group_options() if group["name"] in saved]
+    usual = usual_region_ids(user)
+    # What they last had on the board, unless their usual regions have been changed since.
+    if "board_regions" in session and session.get("board_usual", []) == usual:
+        ids = valid_group_ids(session["board_regions"])
+        if ids or not session["board_regions"]:
+            return ids
+    return usual
+
+
+def requested_board_regions(user):
+    """The regions to open the board with: the ones the address asks for, else as they left it."""
+    named = valid_group_ids(request.args.getlist("group_id"))
+    if named:
+        return named
+    desk_id = request.args.get("profile_id")
+    if desk_id:
+        return next((valid_group_ids(p["group_ids"]) for p in desk_profile_options() if str(p["id"]) == desk_id), [])
+    if desk_id == "" or request.args.get("regions") == "all":
+        return []  # they asked for everything
+    ids = board_region_ids(user)
+    # A notification they tapped may be for a region the board wasn't showing.
+    return valid_group_ids([*ids, request.args.get("also", "")]) if ids else []
+
+
+def board_url(group_ids, **filters):
+    """The board's full address. It names its regions, so an open board can't change
+    regions because another one was opened."""
+    regions = {"group_id": group_ids} if group_ids else {"regions": "all"}
+    return url_for("dispatch_dashboard", **{name: value for name, value in filters.items() if value}, **regions)
+
+
+def board_alert_url(group_name):
+    """Where tapping a notification goes: their board, with this region added if it wasn't showing."""
+    group = query_one("SELECT id FROM dispatcher_groups WHERE name = ?", (group_name,)) if group_name else None
+    return url_for("dispatch_dashboard", also=group["id"] if group else None)
 
 
 def region_scope(user, endpoint, **keep):
@@ -4321,6 +4335,7 @@ def region_scope(user, endpoint, **keep):
         "all": show_all,
         "ids": [] if show_all else ids,
         "here_url": urls["all_url"] if names and show_all else urls["board_url"],
+        "back_url": url_for("dispatch_dashboard", group_id=named),
         **urls,
     }
 
@@ -4337,6 +4352,7 @@ def dispatch_start():
             return redirect(url_for("dispatch_start"))
         session["desk"] = {"group_ids": group_ids, "started_at": now_iso()}
         session["last_desk_group_ids"] = group_ids
+        session.pop("board_regions", None)  # a new shift starts with the regions they just chose
         endpoint = request.form.get("endpoint") or session.get("push_endpoint")
         set_subscription_duty(user["id"], endpoint, group_ids)
         return redirect(url_for("dispatch_dashboard"))
@@ -4446,7 +4462,7 @@ def notify_dispatchers_of_access_request(user_id):
         {
             "title": f"Access request: {row['display_name']}",
             "body": f"{row['depot_name'] or 'No depot'} · driver #{row['driver_number']}. Approve it on the board.",
-            "url": url_for("dispatch_dashboard"),
+            "url": board_alert_url(row["group_name"]),
             "tag": f"access-{user_id}",
         },
     )
@@ -4545,28 +4561,16 @@ def dispatch_dashboard():
     pc_alert_groups = pc_alert_cookie_groups()
     user = current_user()
     desk = active_desk()
+    selected_group_ids = requested_board_regions(user)
+    selected_group_names = [group["name"] for group in group_options() if group["id"] in selected_group_ids]
+    # Show the desk's name in the filters when the board matches one.
+    matching_desks = [
+        str(profile["id"]) for profile in desk_profile_options()
+        if selected_group_ids and valid_group_ids(profile["group_ids"]) == selected_group_ids
+    ]
     profile_id = request.args.get("profile_id", "")
-    if not profile_id and user["role"] == "dispatch" and user["default_desk_profile_id"]:
-        profile_id = str(user["default_desk_profile_id"]).strip()
-    selected_group_ids = request.args.getlist("group_id")
-    if desk and not selected_group_ids and not request.args.get("profile_id"):
-        # Phone dispatcher on duty: show the regions they confirmed.
-        selected_group_ids = [str(x) for x in desk["group_ids"]]
-        profile_id = ""
-    selected_group_names = []
-    if selected_group_ids:
-        placeholders = ",".join("?" for _ in selected_group_ids)
-        selected_group_names = [
-            row["name"]
-            for row in query_all(
-                f"SELECT name FROM dispatcher_groups WHERE id IN ({placeholders})",
-                selected_group_ids,
-            )
-        ]
-    elif profile_id:
-        selected_group_names = desk_profile_group_names(profile_id)
-    elif user["role"] == "dispatch":
-        selected_group_names = saved_dispatch_group_names(user["id"])
+    if profile_id not in matching_desks:
+        profile_id = matching_desks[0] if matching_desks else ""
 
     filters = {
         "status": request.args.get("status", ""),
@@ -4597,25 +4601,14 @@ def dispatch_dashboard():
         ):
             comments_by_request.setdefault(comment["request_id"], []).append(comment)
 
-    selected_group_set = set(selected_group_ids)
-    if not selected_group_set and profile_id:
-        selected_group_set = {
-            str(group["id"])
-            for profile in desk_profile_options()
-            if str(profile["id"]) == str(profile_id)
-            for group in profile["groups"]
-        }
+    selected_group_set = {str(group_id) for group_id in selected_group_ids}
     saved_names = set(saved_dispatch_group_names(user["id"]))
-    if not selected_group_set and not profile_id and saved_names:
-        selected_group_set = {
-            str(group["id"])
-            for group in group_options()
-            if group["name"] in saved_names
-        }
+    here_url = board_url(selected_group_ids, view=view_mode, status=filters["status"], depot_id=filters["depot_id"], search=filters["search"])
+    usual = usual_region_ids(user)
     if not request.args.get("search") and not request.args.get("depot_id"):
         record_dispatch_presence(user["id"], "board", selected_group_set)
     if request.headers.get("X-Requested-With") != "dispatch-refresh":
-        remember_board_regions(selected_group_set)
+        remember_board_regions(user, selected_group_ids)
     reach = driver_reach(item["driver_user_id"] for item in requests)
     for item in requests:
         item["reach"] = reach.get(item["driver_user_id"], "off")
@@ -5124,6 +5117,8 @@ def dispatch_dashboard():
       })();
     </script>
     <script>
+      // Put the regions in this page's address, so its refresh always asks for the same ones.
+      history.replaceState(history.state, "", {{ here_url|tojson }});
       // Phones must confirm their regions before using the board.
       if (QD.isPhone && !{{ 'true' if desk else 'false' }}) window.location.replace("{{ url_for('dispatch_start') }}");
     </script>
@@ -5136,8 +5131,8 @@ def dispatch_dashboard():
     <section class="dispatch-tools">
       <div class="tools-row">
         <div class="segmented">
-          <a class="{% if view_mode == 'active' %}active{% endif %}" title="Hides Done requests" href="{{ url_for('dispatch_dashboard', view='active', profile_id=profile_id, status=filters.status, depot_id=filters.depot_id, search=filters.search, group_id=selected_group_set|list) }}">Active only</a>
-          <a class="{% if view_mode == 'full' %}active{% endif %}" title="New, Acknowledged and Done" href="{{ url_for('dispatch_dashboard', view='full', profile_id=profile_id, status=filters.status, depot_id=filters.depot_id, search=filters.search, group_id=selected_group_set|list) }}">Full list</a>
+          <a class="{% if view_mode == 'active' %}active{% endif %}" title="Hides Done requests" href="{{ board_url(selected_group_ids, view='active', status=filters.status, depot_id=filters.depot_id, search=filters.search) }}">Active only</a>
+          <a class="{% if view_mode == 'full' %}active{% endif %}" title="New, Acknowledged and Done" href="{{ board_url(selected_group_ids, view='full', status=filters.status, depot_id=filters.depot_id, search=filters.search) }}">Full list</a>
         </div>
         <details class="filter-panel" id="dispatch-filters">
           <summary class="btn ghost compact filter-toggle" title="Change regions, status, depot or search">Showing: <strong>{{ ns.bits|join(' · ') if ns.bits else 'everything' }}</strong> &#9662;</summary>
@@ -5172,11 +5167,12 @@ def dispatch_dashboard():
               {% endfor %}
             </span>
             <button class="btn" type="submit">Filter</button>
-            <a class="btn ghost" href="{{ url_for('dispatch_dashboard', view=view_mode) }}">Clear</a>
+            {% if usual %}<a class="btn ghost" href="{{ board_url(usual, view=view_mode) }}">My usual regions</a>{% endif %}
+            <a class="btn ghost" href="{{ board_url([], view=view_mode) }}">{{ 'Show everything' if usual else 'Clear' }}</a>
           </form>
             <div class="filter-drop-foot">
-      {% if user.role == 'dispatch' %}<p class="small" style="margin:0 0 6px;">Default regions when you open the board:</p>
-        <form class="pc-only" method="post" action="{{ url_for('save_dispatch_preferences') }}" >
+      <div class="pc-only"><p class="small" style="margin:0 0 6px;">Your usual regions, for when you log in:</p>
+        <form method="post" action="{{ url_for('save_dispatch_preferences') }}" >
           <div class="inline">
             {% for group in groups %}
               <label class="chip">
@@ -5184,10 +5180,10 @@ def dispatch_dashboard():
                 {{ group.name }}
               </label>
             {% endfor %}
-            <button class="btn secondary" type="submit">Save default queues</button>
+            <button class="btn secondary" type="submit">Save as my usual</button>
           </div>
         </form>
-      {% endif %}
+      </div>
             </div>
           </div>
         </details>
@@ -5211,11 +5207,11 @@ def dispatch_dashboard():
             <div class="access-row">
               <span><strong>{{ person.display_name }}</strong> · #{{ person.driver_number }} · {{ person.depot_name or 'No depot' }}{% if person.ago %} · <span class="muted">asked {{ person.ago }}</span>{% endif %}</span>
               <form method="post" action="{{ url_for('dispatch_access_decision', user_id=person.id, action='approve') }}">
-                <input type="hidden" name="return_to" value="{{ request.full_path }}">
+                <input type="hidden" name="return_to" value="{{ here_url }}">
                 <button class="btn compact" type="submit">Approve</button>
               </form>
               <form method="post" action="{{ url_for('dispatch_access_decision', user_id=person.id, action='reject') }}" onsubmit="return confirm('Decline access for {{ person.display_name|e }}?');">
-                <input type="hidden" name="return_to" value="{{ request.full_path }}">
+                <input type="hidden" name="return_to" value="{{ here_url }}">
                 <button class="btn ghost compact" type="submit">Decline</button>
               </form>
             </div>
@@ -5252,7 +5248,7 @@ def dispatch_dashboard():
           </div>
           <input type="hidden" name="driver_user_id" id="message-modal-driver">
           <input type="hidden" name="request_id" id="message-modal-request">
-          <input type="hidden" name="return_to" value="{{ request.full_path }}">
+          <input type="hidden" name="return_to" value="{{ here_url }}">
           <p class="small">It stays at the top of the driver's screen until they tap Got it.</p>
           <div class="field">
             <label for="message-modal-body">Message</label>
@@ -5426,6 +5422,10 @@ def dispatch_dashboard():
           });
           form.requestSubmit();
         });
+        // Ticking regions by hand is no longer that desk.
+        deskProfileSelect.form.addEventListener("change", (event) => {
+          if (event.target.name === "group_id") deskProfileSelect.value = "";
+        });
       }
       let lastHiddenRefresh = 0;
       // Returns "ok", "skipped" or "error: ..." (the PC pop-ups use this).
@@ -5509,6 +5509,10 @@ def dispatch_dashboard():
         groups=group_options(),
         filters=filters,
         selected_group_set=selected_group_set,
+        selected_group_ids=selected_group_ids,
+        here_url=here_url,
+        board_url=board_url,
+        usual=usual,
         saved_names=saved_names,
         profile_id=profile_id,
         desk_profiles=desk_profile_options(),
@@ -5668,10 +5672,10 @@ def dispatch_dashboard():
 
 
 @app.route("/dispatch/preferences", methods=["POST"])
-@roles_required("dispatch")
+@roles_required("dispatch", "admin")
 def save_dispatch_preferences():
     user = current_user()
-    selected = request.form.getlist("group_id")
+    selected = valid_group_ids(request.form.getlist("group_id"))
     with closing(get_db()) as db:
         db.execute("DELETE FROM dispatch_preferences WHERE user_id = ?", (user["id"],))
         for group_id in selected:
@@ -5682,9 +5686,11 @@ def save_dispatch_preferences():
                 """,
                 (user["id"], group_id),
             )
+        # This choice replaces the usual desk, which would otherwise win and hide it.
+        db.execute("UPDATE users SET default_desk_profile_id = NULL WHERE id = ?", (user["id"],))
         db.commit()
-    flash("Default dispatch regions saved.")
-    return redirect(url_for("dispatch_dashboard"))
+    flash("Saved as your usual regions." if selected else "You have no usual regions now.")
+    return redirect(board_url(selected))
 
 
 @app.route("/dispatch/request/<int:request_id>/reassign", methods=["POST"])
@@ -5922,7 +5928,7 @@ def notify_dispatchers_of_request(request_id):
     title, body = request_alert_text(item)
     send_push(
         on_duty_subscriptions(item["dispatcher_group_name"]),
-        {"title": title, "body": body, "url": url_for("dispatch_dashboard"), "tag": f"request-{request_id}"},
+        {"title": title, "body": body, "url": board_alert_url(item["dispatcher_group_name"]), "tag": f"request-{request_id}"},
     )
 
 
@@ -6539,7 +6545,7 @@ def dispatch_messages():
         <h1>Messages to drivers</h1>
         <p>A message stays at the top of the driver's screen until they tap <strong>Got it</strong>. Their phone also gets a notification if they've turned notifications on.</p>
       </div>
-      {% if user.role == 'depot' %}<a class="btn ghost" href="{{ url_for('depot_access_dashboard') }}">Back to depot people</a>{% else %}<a class="btn ghost" href="{{ url_for('dispatch_dashboard') }}">Back to board</a>{% endif %}
+      {% if user.role == 'depot' %}<a class="btn ghost" href="{{ url_for('depot_access_dashboard') }}">Back to depot people</a>{% else %}<a class="btn ghost" href="{{ regions.back_url }}">Back to board</a>{% endif %}
     </section>
     {% if regions %}{% include "region_switch" %}{% endif %}
     <div class="grid two">
@@ -6660,7 +6666,7 @@ def dispatch_notices():
         <h1>Driver notices</h1>
         <p>A notice sits at the top of the driver's screen until you take it down. To reach just one driver, <a href="{{ url_for('dispatch_messages') }}">send a message</a> instead.</p>
       </div>
-      <a class="btn ghost" href="{{ url_for('dispatch_dashboard') }}">Back to board</a>
+      <a class="btn ghost" href="{{ regions.back_url }}">Back to board</a>
     </section>
     {% include "region_switch" %}
     {% macro notice_card(notice) %}
@@ -7555,7 +7561,7 @@ def admin_dashboard():
               <div class="field"><label>Logs in as</label><input name="username" value="{{ item.username }}" required></div>
               <div class="field"><label>Role</label><select name="role" data-role-select>{% for role, name in [('driver','Driver'),('dispatch','Dispatcher'),('depot','Depot staff'),('admin','Admin')] %}<option value="{{ role }}" {% if item.effective_role == role %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
               <div class="field" data-for-role="driver"><label>Home depot</label><select name="home_depot_id"><option value="">None</option>{% for depot in depots_all %}<option value="{{ depot.id }}" {% if item.home_depot_id == depot.id %}selected{% endif %}>{{ depot.name }}</option>{% endfor %}</select></div>
-              <div class="field" data-for-role="dispatch"><label>Usual desk</label><select name="default_desk_profile_id"><option value="">None, they pick each time</option>{% for profile in desk_profiles %}<option value="{{ profile.id }}" {% if item.default_desk_profile_id == profile.id %}selected{% endif %}>{{ profile.name }}</option>{% endfor %}</select></div>
+              <div class="field" data-for-role="dispatch admin"><label>Usual desk</label><select name="default_desk_profile_id"><option value="">None, they pick each time</option>{% for profile in desk_profiles %}<option value="{{ profile.id }}" {% if item.default_desk_profile_id == profile.id %}selected{% endif %}>{{ profile.name }}</option>{% endfor %}</select></div>
             </form>
             {% if item.effective_role == 'depot' %}
               <form method="post" action="{{ url_for('admin_assign_user_depots', user_id=item.id) }}" class="depot-access">
@@ -7714,10 +7720,10 @@ def admin_dashboard():
       window.addEventListener("hashchange", fromHash);
       fromHash();
 
-      // Role-dependent fields: only show home depot for drivers, desk for dispatchers.
+      // Role-dependent fields: only show home depot for drivers, desk for dispatchers and admins.
       function syncRole(select) {
         const scope = select.closest("form");
-        scope.querySelectorAll("[data-for-role]").forEach((el) => el.hidden = el.dataset.forRole !== select.value);
+        scope.querySelectorAll("[data-for-role]").forEach((el) => el.hidden = !el.dataset.forRole.split(" ").includes(select.value));
         const label = scope.querySelector("[data-username-label]");
         if (label) label.textContent = select.value === "driver" ? "Driver number" : "Username";
       }
@@ -7905,7 +7911,7 @@ def admin_update_user(user_id):
                 default_desk_profile_id = CASE WHEN ? = 'dispatch' THEN ? ELSE default_desk_profile_id END
             WHERE id = ?
             """,
-            (values["username"], values["display_name"], storage_role, access_role, values["role"], values["username"], values["role"], request.form.get("home_depot_id") or None, values["role"], request.form.get("default_desk_profile_id") or None, user_id),
+            (values["username"], values["display_name"], storage_role, access_role, values["role"], values["username"], values["role"], request.form.get("home_depot_id") or None, "dispatch" if values["role"] == "admin" else values["role"], request.form.get("default_desk_profile_id") or None, user_id),  # admins can have a usual desk too
         )
         flash("User updated.")
     except IntegrityError:
