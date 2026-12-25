@@ -102,7 +102,7 @@ Admin has three tabs:
 
 Above the tabs, **Login screen message** sets a message everyone sees before logging in, with an on/off switch.
 
-Messages for drivers once they're logged in are set by dispatchers: **Driver notices** on the Dispatch board. Each notice can be for whole regions, single depots or every driver, and stays at the top of their screens until it's taken down.
+Messages for drivers once they're logged in are set by dispatchers: **Driver notices** on the Dispatch board. Each notice can be for whole regions, single depots or every driver, and stays at the top of their screens until it's taken down. It can also send a notification to the drivers on the current shift (day is 5am to 5pm, night is 5pm to 5am, set by `DAY_SHIFT_START` and `NIGHT_SHIFT_START` in `app.py`), to everyone, or to nobody.
 
 ### Editing a request button
 

@@ -1,5 +1,7 @@
 import json
 import os
+from datetime import datetime, timedelta, timezone
+from unittest import mock
 import sqlite3
 import tempfile
 import time
@@ -424,37 +426,122 @@ class PushNotificationTest(PortalTestCase):
             self.sent.clear()
             return dispatch.post("/dispatch/notices?regions=all", data={"text": "Factory is full", **form}, follow_redirects=True).get_data(as_text=True)
 
-        page = put_up(depot=self.depot["Te Rapa"], notify="1")
+        page = put_up(depot=self.depot["Te Rapa"], notify="everyone")
         self.assertEqual(self.endpoints(), ["https://push.example/rapa", "https://push.example/visitor"])
         self.assertIn("Notification sent to 2 drivers.", page)
         self.assertEqual((self.sent[0][1]["title"], self.sent[0][1]["body"], self.sent[0][1]["url"]), ("Notice from Dispatch", "Factory is full", "/driver"))
-        put_up(depot=self.depot["Kauri"], notify="1")
+        put_up(depot=self.depot["Kauri"], notify="everyone")
         self.assertEqual(self.endpoints(), ["https://push.example/kauri"])  # the visitor isn't there today
-        put_up(region=self.group["Te Rapa"], notify="1")
+        put_up(region=self.group["Te Rapa"], notify="everyone")
         self.assertEqual(self.endpoints(), ["https://push.example/" + name for name in ("rapa", "visitor", "waitoa")])
-        put_up(everyone="1", notify="1")
+        put_up(everyone="1", notify="everyone")
         self.assertEqual(self.endpoints(), ["https://push.example/" + name for name in ("kauri", "rapa", "visitor", "waitoa")])
-        self.assertIn("None of those drivers have notifications turned on.", put_up(depot=self.depot["Darfield"], notify="1"))
+        self.assertIn("no drivers there have notifications on.", put_up(depot=self.depot["Darfield"], notify="everyone"))
         self.assertEqual(self.sent, [])
         # Once that shift is over, the visitor counts as Kauri again.
         for seen in portal.DRIVER_SEEN.values():
             seen["at"] -= portal.app.config["SHIFT_HOURS"] * 3600 + 60
-        put_up(depot=self.depot["Te Rapa"], notify="1")
+        put_up(depot=self.depot["Te Rapa"], notify="everyone")
         self.assertEqual(self.endpoints(), ["https://push.example/rapa"])
 
     def test_when_a_notice_sends_a_notification(self):
         self.add_driver("rapa", "Te Rapa")
         dispatch = self.logged_in("demo_dispatch", "dispatch123")
-        self.assertIn('name="notify" value="1" checked', dispatch.get("/dispatch/notices").get_data(as_text=True))
-        dispatch.post("/dispatch/notices?regions=all", data={"text": "Quiet one", "everyone": "1"})
-        self.assertEqual(self.sent, [])  # box not ticked
+        self.assertIn('name="notify" value="shift" checked', dispatch.get("/dispatch/notices").get_data(as_text=True))
+        dispatch.post("/dispatch/notices?regions=all", data={"text": "Quiet one", "everyone": "1", "notify": "none"})
+        self.assertEqual(self.sent, [])
         notice_id = portal.driver_notices()[0]["id"]
         # Changing one doesn't notify again unless asked.
-        self.assertIn('name="notify" value="1" >', dispatch.get(f"/dispatch/notices?edit={notice_id}").get_data(as_text=True))
+        self.assertIn('name="notify" value="none" checked', dispatch.get(f"/dispatch/notices?edit={notice_id}").get_data(as_text=True))
         dispatch.post(f"/dispatch/notices/{notice_id}/down")
         self.assertEqual(self.sent, [])
-        self.assertIn("Notification sent to 1 driver.", dispatch.post(f"/dispatch/notices/{notice_id}/up", follow_redirects=True).get_data(as_text=True))
+        self.assertIn("Notification sent to 1 driver.", dispatch.post(f"/dispatch/notices/{notice_id}/up", data={"notify": "everyone"}, follow_redirects=True).get_data(as_text=True))
         self.assertEqual(self.endpoints(), ["https://push.example/rapa"])
+        dispatch.post(f"/dispatch/notices/{notice_id}/down")
+        dispatch.post(f"/dispatch/notices/{notice_id}/up", data={"notify": "none"})
+        self.assertEqual(len(self.sent), 1)
+
+    def at(self, clock, day=10):
+        """Pretend it's this time in New Zealand."""
+        hour, minute = map(int, clock.split(":"))
+        now = datetime(2026, 6, day, hour, minute, tzinfo=portal.portal_timezone())
+        return mock.patch.object(portal, "local_now", lambda: now)
+
+    def started(self, name, clock, day=10):
+        """A driver based at Te Rapa who confirmed their truck and depot at this time."""
+        user_id, _ = self.add_driver(name, "Te Rapa")
+        with self.at(clock, day):
+            began = portal.utc_iso(portal.local_now())
+        portal.DRIVER_SEEN[user_id] = {"at": time.time(), "truck": "T1", "depot": "Te Rapa", "started": began}
+        return user_id
+
+    def told(self, clock, day=10, **form):
+        self.sent.clear()
+        dispatch = self.logged_in("demo_dispatch", "dispatch123")
+        with self.at(clock, day):
+            page = dispatch.post(
+                "/dispatch/notices?regions=all", data={"text": "Factory is full", "depot": self.depot["Te Rapa"], "notify": "shift", **form}, follow_redirects=True,
+            ).get_data(as_text=True)
+        return page, {e.rsplit("/", 1)[1] for e in self.endpoints()}
+
+    def test_only_the_shift_that_is_on_gets_buzzed(self):
+        portal.DRIVER_SEEN.clear()
+        self.addCleanup(portal.DRIVER_SEEN.clear)
+        self.started("lastnight", "17:00", day=9)
+        self.started("lastnightlate", "23:00", day=9)
+        self.started("early", "03:30")
+        self.started("day", "05:10")
+        self.started("tonight", "17:05")
+        self.add_driver("notstarted", "Te Rapa")
+        page, told = self.told("10:00")
+        self.assertEqual(told & {"lastnight", "lastnightlate", "notstarted"}, set())
+        self.assertLessEqual({"early", "day"}, told)
+        self.assertIn("day shift drivers.", page)
+        self.assertEqual(self.told("20:00")[1], {"tonight"})  # not the day shift
+        self.assertEqual(self.told("02:00", day=11)[1], {"tonight"})  # still the same night
+        self.assertEqual(self.told("10:00", day=11)[1], set())
+        self.assertIn("no day shift drivers there have notifications on.", self.told("10:00", day=11)[0])
+        self.assertEqual(len(self.told("20:00", notify="everyone")[1]), 6)
+
+    def test_what_shift_it_is(self):
+        for clock, name, began in [("05:00", "day", 10), ("16:59", "day", 10), ("17:00", "night", 10), ("23:30", "night", 10), ("00:10", "night", 9), ("04:59", "night", 9)]:
+            with self.at(clock):
+                shift = portal.current_shift()
+            self.assertEqual((shift["name"], shift["start"].day, shift["start"].hour), (name, began, 5 if name == "day" else 17), clock)
+
+    def test_after_a_restart_requests_show_who_is_on(self):
+        portal.DRIVER_SEEN.clear()
+        self.addCleanup(portal.DRIVER_SEEN.clear)
+        ids = {name: self.add_driver(name, "Te Rapa")[0] for name in ("day", "night", "quiet")}
+        portal.DRIVER_SEEN.clear()  # the app has restarted
+        for name, clock, day in [("day", "07:00", 10), ("night", "23:00", 9), ("night", "05:20", 10), ("quiet", "09:00", 8)]:
+            with self.at(clock, day):
+                when = portal.utc_iso(portal.local_now())
+            portal.execute(
+                "INSERT INTO driver_requests (driver_user_id, driver_name, truck_number, depot_name, request_type_label, status, created_at) VALUES (?, ?, 'T1', 'Te Rapa', 'CIPs', 'done', ?)",
+                (ids[name], name, when),
+            )
+        # The night driver's last request was after 5am, but they began last night.
+        self.assertEqual(self.told("10:00")[1], {"day"})
+
+    def test_swapping_trucks_does_not_start_a_new_shift(self):
+        self.addCleanup(portal.DRIVER_SEEN.clear)
+        user_id, driver = self.add_driver("swapper", "Te Rapa")
+        details = {"driver_name": "S", "truck_number": "T1", "depot_id": self.depot["Te Rapa"]}
+        driver.post("/driver/profile", data=details)
+        nine_hours_ago = portal.utc_iso(datetime.now(timezone.utc) - timedelta(hours=9))
+        with driver.session_transaction() as sess:
+            sess["shift_profile"] = {**sess["shift_profile"], "saved_at": nine_hours_ago, "started_at": nine_hours_ago}
+        driver.post("/driver/profile", data={**details, "truck_number": "T2"})
+        driver.get("/driver")
+        self.assertEqual(portal.DRIVER_SEEN[user_id]["truck"], "T2")
+        self.assertEqual(portal.DRIVER_SEEN[user_id]["started"], nine_hours_ago)
+        with driver.session_transaction() as sess:  # the next day
+            sess["shift_profile"] = {**sess["shift_profile"], "started_at": portal.utc_iso(datetime.now(timezone.utc) - timedelta(hours=20))}
+        self.assertIn("/driver/profile", driver.get("/driver").headers["Location"])
+        driver.post("/driver/profile", data=details)
+        driver.get("/driver")
+        self.assertGreater(portal.DRIVER_SEEN[user_id]["started"], nine_hours_ago)
 
     def test_logout_stops_notifications_on_that_device(self):
         driver = self.driver_sends("Clandeboye")

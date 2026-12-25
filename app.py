@@ -1951,6 +1951,12 @@ BASE_TEMPLATE = """
     .notice-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
     .notice-actions form { margin:0; }
     .notice-down { margin-top:12px; }
+    .notice-tell .switch-row { margin:0 0 7px; }
+    .notice-again > summary { list-style:none; }
+    .notice-again > summary::-webkit-details-marker { display:none; }
+    .notice-again[open] { flex-basis:100%; order:1; }
+    .notice-again form { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; }
+    .notice-again form .small { flex-basis:100%; }
 
     /* ---- Admin: tabs and lists ---- */
     .admin-hero { margin-bottom: 10px; }
@@ -2845,10 +2851,15 @@ def notice_where(notice, regions, depots, only_region=None):
     return ", ".join(names) or "Nobody (its depot was removed)"
 
 
-def notify_drivers_of_notice(notice):
-    """Send a notice to the phones of the drivers it's for. Returns what to tell the dispatcher."""
-    if not push_ready():
+def notify_drivers_of_notice(notice, who):
+    """Send a notice to the phones of the drivers it's for. Returns what to tell the dispatcher.
+
+    who: "shift" (only drivers on the shift that's on now), "everyone" or "none".
+    """
+    if who == "none" or not push_ready():
         return ""
+    shift = current_shift() if who != "everyone" else None
+    on_shift = drivers_on_shift(shift) if shift else set()
     # Same rule as on screen: the depot they're running from this shift, else their home depot.
     depot_ids = {depot["name"]: depot["id"] for depot in depot_options(active_only=False)}
     regions = {depot["id"]: depot["group_id"] for depot in depot_options(active_only=False)}
@@ -2864,6 +2875,8 @@ def notify_drivers_of_notice(notice):
     ):
         seen = DRIVER_SEEN.get(row["user_id"]) or {}
         running_from = depot_ids.get(seen.get("depot")) if seen.get("at", 0) >= this_shift else None
+        if shift and row["user_id"] not in on_shift:
+            continue
         if notice_is_for(notice, {running_from or row["home_depot_id"]}, regions):
             phones.append(row)
     send_push(phones, {
@@ -2873,9 +2886,16 @@ def notify_drivers_of_notice(notice):
         "tag": f"notice-{notice['id']}",
     })
     drivers = len({row["user_id"] for row in phones})
+    kind = f"{shift['name']} shift driver" if shift else "driver"
     if not drivers:
-        return " None of those drivers have notifications turned on."
-    return f" Notification sent to {drivers} driver{'' if drivers == 1 else 's'}."
+        return f" No notification sent: no {kind}s there have notifications on."
+    return f" Notification sent to {drivers} {kind}{'' if drivers == 1 else 's'}."
+
+
+def notify_choice(missing):
+    """Who the dispatcher chose to notify. missing: what to use if the page didn't say."""
+    who = request.form.get("notify", missing)
+    return who if who in {"shift", "everyone", "none"} else "shift"
 
 
 def notice_is_for(notice, depot_ids, regions):
@@ -3456,6 +3476,7 @@ def driver_profile():
         if not driver_name or not truck_number or not depot:
             flash("Please enter your name, truck number, and depot.")
         else:
+            before = session.get("shift_profile")
             session["shift_profile"] = {
                 "driver_name": driver_name,
                 "truck_number": truck_number,
@@ -3463,6 +3484,8 @@ def driver_profile():
                 "depot_name": depot["name"],
                 "dispatcher_group_name": depot["group_name"],
                 "saved_at": now_iso(),
+                # Swapping trucks part-way through doesn't start a new shift.
+                "started_at": shift_started_at(before) if before and not shift_profile_expired(before) else now_iso(),
             }
             if request.form.get("remember_defaults"):
                 execute("UPDATE users SET display_name=?, default_truck_number=?, default_depot_id=? WHERE id=?", (driver_name, truck_number, depot["id"], current_user()["id"]))
@@ -3510,14 +3533,16 @@ def driver_profile():
     return render_page("Shift Details", body, depots=depots, profile=profile, user=current_user())
 
 
+def shift_started_at(profile):
+    """When this driver first confirmed their truck and depot for this shift."""
+    return (profile or {}).get("started_at") or (profile or {}).get("saved_at") or ""
+
+
 def shift_profile_expired(profile):
-    saved_at = parse_iso(profile.get("saved_at"))
-    if not saved_at:
+    times = [parse_iso(profile.get("saved_at")), parse_iso(shift_started_at(profile))]
+    if not all(times):
         return True
-    if saved_at.tzinfo is None:
-        saved_at = saved_at.replace(tzinfo=timezone.utc)
-    age = datetime.now(timezone.utc) - saved_at
-    return age > timedelta(hours=app.config["SHIFT_HOURS"])
+    return datetime.now(timezone.utc) - min(times) > timedelta(hours=app.config["SHIFT_HOURS"])
 
 
 def require_shift_profile():
@@ -6163,7 +6188,12 @@ DRIVER_ONLINE_MINUTES = 3
 # Kept in memory, not the database, so check-ins never wake the database.
 # After a restart it fills again within seconds as boards and phones check in.
 DISPATCH_PRESENCE = {}  # (user_id, source) -> (set of region ids, time.time())
-DRIVER_SEEN = {}  # user_id -> {"at": time.time(), "truck": ..., "depot": ...}
+DRIVER_SEEN = {}  # user_id -> {"at": time.time(), "truck": ..., "depot": ..., "started": when their shift began}
+
+# Which shift is on now, so notices don't buzz people who are at home asleep.
+DAY_SHIFT_START = 5  # o'clock, portal time; the night shift is the rest
+NIGHT_SHIFT_START = 17
+EARLY_START_HOURS = 2  # starting this much before the shift still counts as that shift
 
 
 def record_dispatch_presence(user_id, source, group_ids):
@@ -6177,7 +6207,49 @@ def record_driver_seen(user_id):
         "at": time.time(),
         "truck": profile.get("truck_number") or "",
         "depot": profile.get("depot_name") or "",
+        "started": shift_started_at(profile),
     }
+
+
+def local_now():
+    return datetime.now(portal_timezone())
+
+
+def current_shift():
+    """The shift that's on now: its name, when it began, and that hour in words."""
+    now = local_now()
+    hour = DAY_SHIFT_START if DAY_SHIFT_START <= now.hour < NIGHT_SHIFT_START else NIGHT_SHIFT_START
+    start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if start > now:  # after midnight, the night shift began yesterday
+        start -= timedelta(days=1)
+    return {
+        "name": "day" if hour == DAY_SHIFT_START else "night",
+        "start": start,
+        "from": f"{(hour - 1) % 12 + 1}{'am' if hour < 12 else 'pm'}",
+    }
+
+
+def drivers_on_shift(shift):
+    """Drivers who started work this shift. Someone finishing the last one doesn't count,
+    even if they're still using the app."""
+    earliest = shift["start"] - timedelta(hours=EARLY_START_HOURS)
+    started = {i: parse_iso(seen.get("started")) for i, seen in list(DRIVER_SEEN.items())}
+    on = {i for i, at in started.items() if at and at >= earliest}
+    # The list above is only in memory. After the app restarts, phones that are closed are
+    # missing from it, so also count drivers whose first request lately was this shift.
+    lately = utc_iso(local_now() - timedelta(hours=app.config["SHIFT_HOURS"]))
+    for row in query_all(
+        """
+        SELECT driver_user_id, MIN(created_at) AS first_at
+        FROM driver_requests
+        WHERE driver_user_id IS NOT NULL AND created_at >= ?
+        GROUP BY driver_user_id
+        """,
+        (lately,),
+    ):
+        if not started.get(row["driver_user_id"]) and parse_iso(row["first_at"]) >= shift["start"]:
+            on.add(row["driver_user_id"])
+    return on
 
 
 def driver_last_seen(user_id):
@@ -6568,7 +6640,7 @@ def dispatch_notices():
             notice = describe_notices([{**form, "id": notice_id, "on": True, "by": user["display_name"], "at": now_iso()}])[0]
             others = [n for n in notices if n["id"] != notice_id]
             save_driver_notices([notice, *others], log=notice_log("out", "Notice", notice))
-            told = notify_drivers_of_notice(notice) if request.form.get("notify") else ""
+            told = notify_drivers_of_notice(notice, notify_choice("none"))
             flash(f"Showing to: {notice['where']}. It stays up until you take it down.{told}")
             return redirect(region_scope(user, "dispatch_notices")["here_url"])
     # The regions on the board, plus any others the notice being changed is already for.
@@ -6600,7 +6672,16 @@ def dispatch_notices():
           {% if notice.on %}
             <form method="post" action="{{ url_for('dispatch_notice_action', notice_id=notice.id, action='down') }}"><input type="hidden" name="return_to" value="{{ done_url }}"><button class="btn red compact" type="submit">Take down</button></form>
           {% else %}
-            <form method="post" action="{{ url_for('dispatch_notice_action', notice_id=notice.id, action='up') }}"><input type="hidden" name="return_to" value="{{ done_url }}"><button class="btn compact" type="submit">Show again</button></form>
+            {% if push_on %}<details class="notice-again"><summary class="btn compact">Show again</summary>{% endif %}
+            <form method="post" action="{{ url_for('dispatch_notice_action', notice_id=notice.id, action='up') }}"><input type="hidden" name="return_to" value="{{ done_url }}">
+              {% if push_on %}
+                <span class="small">Send a notification to:</span>
+                <button class="btn compact" type="submit" name="notify" value="shift">{{ shift.name|title }} shift</button>
+                <button class="btn ghost compact" type="submit" name="notify" value="everyone">Everyone</button>
+                <button class="btn ghost compact" type="submit" name="notify" value="none">Nobody</button>
+              {% else %}<button class="btn compact" type="submit">Show again</button>{% endif %}
+            </form>
+            {% if push_on %}</details>{% endif %}
           {% endif %}
           <a class="btn ghost compact" href="{{ url_for('dispatch_notices', edit=notice.id, group_id=request.args.getlist('group_id'), regions='all' if regions.label and regions.all else None) }}">Change</a>
           {% if not notice.on %}
@@ -6639,7 +6720,14 @@ def dispatch_notices():
             {% endfor %}
             </div>
           </div>
-          {% if push_on %}<label class="switch-row"><input type="checkbox" name="notify" value="1" {% if notify %}checked{% endif %}> <span><strong>Send a notification too</strong><small>To those drivers' phones, if they've turned notifications on.</small></span></label>{% endif %}
+          {% if push_on %}
+            <div class="field notice-tell" role="radiogroup" aria-label="Send a notification to">
+              <label>Send a notification to</label>
+              <label class="switch-row"><input type="radio" name="notify" value="shift" {% if notify == 'shift' %}checked{% endif %}> <span><strong>{{ shift.name|title }} shift only</strong><small>Those drivers, if they started around {{ shift.from }} or later.</small></span></label>
+              <label class="switch-row"><input type="radio" name="notify" value="everyone" {% if notify == 'everyone' %}checked{% endif %}> <span><strong>Everyone</strong><small>Those drivers, even if they're off shift.</small></span></label>
+              <label class="switch-row"><input type="radio" name="notify" value="none" {% if notify == 'none' %}checked{% endif %}> <span><strong>Nobody</strong><small>Just show it in the app.</small></span></label>
+            </div>
+          {% endif %}
           <p class="notice-will" id="notice-will" role="status">{{ problem }}</p>
           <div class="notice-actions">
             <button class="btn" type="submit">{{ 'Save and show' if editing else 'Show to drivers' }}</button>
@@ -6703,8 +6791,9 @@ def dispatch_notices():
         form=form,
         problem=problem,
         push_on=push_ready(),
-        # Ticked for a new notice. Not when changing one, so fixing a typo doesn't buzz every phone again.
-        notify=bool(request.form.get("notify")) if request.method == "POST" else not editing,
+        shift=current_shift(),
+        # Changing a notice starts on "Nobody", so fixing a typo doesn't buzz every phone again.
+        notify=notify_choice("none") if request.method == "POST" else ("none" if editing else "shift"),
         shown=shown,
         here=here,
         max_length=max_length,
@@ -6731,7 +6820,7 @@ def dispatch_notice_action(notice_id, action):
     elif action == "up" and not notice["on"]:
         notice = {**notice, "on": True, "by": current_user()["display_name"], "at": now_iso()}
         save_driver_notices([notice, *others], log=notice_log("out", "Notice", notice))
-        flash(f"Showing to: {notice['where']}. It stays up until you take it down.{notify_drivers_of_notice(notice)}")
+        flash(f"Showing to: {notice['where']}. It stays up until you take it down.{notify_drivers_of_notice(notice, notify_choice('shift'))}")
     return redirect(safe_return_path(request.form.get("return_to")) or url_for("dispatch_notices"))
 
 

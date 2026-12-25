@@ -1,5 +1,13 @@
 # Change log
 
+## Notice notifications go to the shift that's on
+
+- A **Driver notice** now notifies only drivers on **the shift that's on now**, so a 10am notice doesn't wake last night's drivers, and an 8pm one doesn't buzz the day shift at home.
+- Day shift is 5am to 5pm and night shift is 5pm to 5am. A driver counts from when they **confirmed their truck and depot**, not when they last used the app, so someone finishing a night shift at 5:30am isn't day shift. Starting up to 2 hours early still counts.
+- Dispatchers can choose **Day/Night shift only**, **Everyone** or **Nobody** for each notice. **Show again** asks too. **Change** starts on Nobody.
+- Everyone the notice is for still sees it when they open the app, whoever was notified.
+- Swapping trucks part-way through no longer restarts a driver's 14 hours: they confirm their details again 14 hours after they first started.
+
 ## Notices arrive live, with a notification
 
 - Putting up a **Driver notice** now also sends a **notification** to the phones of the drivers it's for, if they've turned notifications on. The page says how many drivers it went to. Untick **Send a notification too** to put one up quietly.
