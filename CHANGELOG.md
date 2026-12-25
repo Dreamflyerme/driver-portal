@@ -1,5 +1,15 @@
 # Change log
 
+## Deleted regions stay deleted, shorter lists, messages for your board
+
+- **Fixed: deleted regions came back** (for example "Lower South/Upper North"). Each time the app restarted or was updated, it re-added anything missing from its built-in starter list. That list is now only used for a brand-new database. The same fix covers deleted or renamed **depots, request buttons and desks**, and regions taken off a desk.
+- **Admin > People:** every list (Admins, Dispatchers, Depot staff, and Drivers for each depot) starts **closed**, showing just its name and count. Click to open it. Searching opens the lists with a match, and after saving someone their list is still open.
+- **Drivers** page: **On the app now**, **Will get a notification** and **Not reachable** all start closed. The page still updates every 30 seconds, and keeps open any list you've opened.
+- **Message a driver** shows only drivers for the regions **on your board**: those based there, or running from a depot there this shift. **Sent in the last 7 days** and the **Audit log** follow your board too.
+- An **All regions** button on those pages shows everyone. If your board shows everything, so do they.
+- The Admin page asks the database for much less when there are lots of people.
+- **Security fix:** web code typed into a name, note or message could run on the Message a driver page and the driver screen. It's now always shown as plain text.
+
 ## Audit log
 
 - New **Audit log** page for dispatchers and admins: every message **in** (driver requests) and **out** (replies, and messages from Dispatch or a depot), with the time, who sent it, who it went to and the full wording. On a PC it's in the top bar. On a phone it's in the account menu.

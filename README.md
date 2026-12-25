@@ -59,7 +59,7 @@ The app can store its data in two places:
 
 Without `DATABASE_URL`, Render's free plan has no permanent storage: anything the deployed app saves is lost when Render restarts or redeploys it.
 
-Starting accounts are only created on a brand-new database. Default driver buttons are only added if missing, so admin edits to them are kept across restarts.
+Starting accounts, regions, depots, driver buttons and desks are only created on a brand-new database. After that the app never adds them back, so anything an admin deletes or renames stays that way after a restart.
 
 ## Render deployment
 

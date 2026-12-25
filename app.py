@@ -75,15 +75,6 @@ app.config["VAPID_SUBJECT"] = os.environ.get("VAPID_SUBJECT", "").strip()
 app.config["DESK_HOURS"] = float(os.environ.get("DESK_HOURS", os.environ.get("SHIFT_HOURS", "14")))
 
 
-LEGACY_REQUEST_LABELS = [
-    "Running late",
-    "Mechanical issue",
-    "Need phone call",
-    "Pickup or delivery query",
-    "Fatigue or break update",
-    "Paperwork issue",
-]
-
 BASELINE_REQUEST_TYPES = [
     {
         "label": "CIPs",
@@ -812,6 +803,11 @@ def import_starter_data_if_empty(db, source_path=None):
 
 
 def seed_defaults():
+    """Fill a brand-new database with the starter regions, depots, buttons, desks and accounts.
+
+    Only when there are no accounts yet. This runs at every start, and topping up
+    missing items each time brought back whatever an admin had deleted or renamed.
+    """
     groups = [
         "Lower South/Upper North",
         "Te Rapa",
@@ -844,6 +840,8 @@ def seed_defaults():
         "Clandeboye": ["Clandeboye", "Ashburton", "Studholme"],
     }
     with closing(get_db()) as db:
+        if db.execute("SELECT COUNT(*) AS count FROM users").fetchone()["count"]:
+            return
         for idx, name in enumerate(groups, start=1):
             db.execute(
                 """
@@ -879,33 +877,23 @@ def seed_defaults():
                     json.dumps(item["form_schema"]),
                 ),
             )
-        for label in LEGACY_REQUEST_LABELS:
-            db.execute(
-                "UPDATE request_types SET active = 0 WHERE label = ?",
-                (label,),
-            )
-
-        # Starting accounts are only created on a brand-new database. Once real
-        # accounts exist, deleted demo accounts stay deleted after a restart.
-        user_count = db.execute("SELECT COUNT(*) AS count FROM users").fetchone()["count"]
-        if user_count == 0:
-            db.execute(
-                """
-                INSERT INTO users
-                    (username, display_name, password_hash, role, active, created_at)
-                VALUES (?, ?, ?, 'admin', 1, ?)
-                """,
-                (
-                    "admin",
-                    "Portal Admin",
-                    generate_password_hash("admin123"),
-                    now_iso(),
-                ),
-            )
+        db.execute(
+            """
+            INSERT INTO users
+                (username, display_name, password_hash, role, active, created_at)
+            VALUES (?, ?, ?, 'admin', 1, ?)
+            """,
+            (
+                "admin",
+                "Portal Admin",
+                generate_password_hash("admin123"),
+                now_iso(),
+            ),
+        )
         seed_users = [
             ("demo_driver", "Demo Driver", "driver123", "driver"),
             ("demo_dispatch", "Demo Dispatch", "dispatch123", "dispatch"),
-        ] if user_count == 0 else []
+        ]
         for username, display_name, password, role in seed_users:
             exists = db.execute(
                 "SELECT id FROM users WHERE username = ?", (username,)
@@ -1992,8 +1980,12 @@ BASE_TEMPLATE = """
     .grid.two-even { grid-template-columns:repeat(2, minmax(0,1fr)); }
     .people-tools { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
     .people-tools input { flex:1 1 240px; max-width:360px; }
-    .people-group { margin-bottom:16px; }
-    .people-group h3 { margin:0 0 6px; font-size:15px; color:var(--muted); }
+    .people-group { border:1px solid var(--line); border-radius:12px; margin-bottom:8px; background:var(--panel); }
+    .people-group > summary { cursor:pointer; list-style:none; display:flex; align-items:center; gap:8px; padding:12px 14px; font-weight:700; }
+    .people-group > summary::-webkit-details-marker { display:none; }
+    .people-group > summary::after { content:'Show ▾'; margin-left:auto; color:var(--blue); font-size:13px; }
+    .people-group[open] > summary::after { content:'Hide ▴'; }
+    .people-group > .compact-record { margin:0 10px 8px; }
     .access-panel { border-color:#fed7aa; background:#fffaf5; margin-bottom:18px; }
     .access-panel h2 { font-size:18px; }
     .add-person { margin-bottom:16px; }
@@ -2393,6 +2385,11 @@ BASE_TEMPLATE = """
     .driver-send-panel{padding:12px}
   }
 
+  /* ---- "My board / All regions" switch ---- */
+  .region-switch{margin:0 0 10px;padding:3px;gap:2px}
+  .region-switch a{padding:6px 11px;font-size:13px;font-weight:600}
+  @media (max-width: 820px){.region-switch{display:flex}.region-switch a{flex:1 1 auto;text-align:center;padding:10px 8px}}
+
   /* ---- Audit log ---- */
   .audit-hero{margin-bottom:12px}
   .audit-hero h1{font-size:26px}
@@ -2553,6 +2550,8 @@ BASE_TEMPLATE = """
   html[data-theme=dark] .roster th{border-bottom:1px solid #2c3a4e}
   html[data-theme=dark] .feedback-kinds label{border:1px solid var(--line,#3a4659)}
   html[data-theme=dark] .feedback-kinds label:has(input:checked){background:#172a46;color:#93c5fd}
+  html[data-theme=dark] .pick-row,html[data-theme=dark] .roster td{border-bottom-color:#2c3a4e}
+  html[data-theme=dark] .people-group > summary::after,html[data-theme=dark] details.roster-group summary h2::after{color:#93c5fd}
   html[data-theme=dark] .audit-tag{background:#2a3547;color:#cbd5e1}
   html[data-theme=dark] .audit-tag.in{background:#1c3557;color:#93c5fd}
   html[data-theme=dark] .audit-tag.out{background:#17362a;color:#86efac}
@@ -3721,11 +3720,22 @@ def driver_home():
     )
 
 
+# Show whatever people type as plain text, never as code, in every template. By itself
+# Flask only does this for names ending in .html, which missed the shared pieces below.
+app.jinja_options = {**app.jinja_options, "autoescape": True}
 app.jinja_loader = ChoiceLoader(
     [
         app.jinja_loader,
         DictLoader(
             {
+                "region_switch": """
+{% if regions.label %}
+  <nav class="segmented region-switch" aria-label="Which regions to show">
+    <a class="{{ 'active' if not regions.all }}" href="{{ regions.board_url }}" title="{{ regions.title }}">My board: {{ regions.label }}</a>
+    <a class="{{ 'active' if regions.all }}" href="{{ regions.all_url }}">All regions</a>
+  </nav>
+{% endif %}
+""",
                 "driver_picker": """
 <div class="field">
   <label for="pick-search">Driver</label>
@@ -3750,7 +3760,7 @@ app.jinja_loader = ChoiceLoader(
     {% else %}
       <p class="pick-empty">No drivers to show.</p>
     {% endfor %}
-    <p class="pick-empty" id="pick-none" hidden>No drivers match.</p>
+    <p class="pick-empty" id="pick-none" hidden>No drivers match.{% if regions and regions.ids %} <a href="{{ regions.all_url }}">Look in all regions</a>{% endif %}</p>
   </div>
 </div>
 <script>
@@ -4108,6 +4118,54 @@ def default_desk_group_ids(user):
     return [g["id"] for g in group_options() if g["name"] in saved]
 
 
+def remember_board_regions(group_ids):
+    """Note which regions the board is showing, so other pages can show the same ones."""
+    ids = sorted(int(g) for g in group_ids if str(g).isdecimal())
+    if session.get("board_regions") != ids:
+        session["board_regions"] = ids
+
+
+def board_region_ids(user):
+    """The regions on this person's board (an empty list means the board shows everything)."""
+    if "board_regions" in session:
+        return valid_group_ids(session["board_regions"])
+    # They haven't opened the board since logging in: use what it would open with.
+    desk = active_desk()
+    if desk:
+        return valid_group_ids(desk["group_ids"])
+    if user["role"] != "dispatch":
+        return []
+    for profile in desk_profile_options():
+        if profile["id"] == user["default_desk_profile_id"]:
+            return profile["group_ids"]
+    saved = set(saved_dispatch_group_names(user["id"]))
+    return [group["id"] for group in group_options() if group["name"] in saved]
+
+
+def region_scope(user, endpoint, **keep):
+    """Which regions a page shows: the ones on this person's board, unless they ask for all.
+
+    keep: the page's other settings, so switching regions doesn't lose them.
+    """
+    # The board's own link names its regions, in case two boards are open side by side.
+    named = valid_group_ids(request.args.getlist("group_id"))
+    ids = named or board_region_ids(user)
+    names = [group["name"] for group in group_options() if group["id"] in ids]
+    keep = {name: value for name, value in keep.items() if value}
+    if named:
+        keep["group_id"] = named
+    show_all = not names or request.args.get("regions") == "all"
+    urls = {"board_url": url_for(endpoint, **keep), "all_url": url_for(endpoint, regions="all", **keep)}
+    return {
+        "label": ", ".join(names) if len(names) <= 2 else f"{len(names)} regions",  # "" = the board shows everything
+        "title": ", ".join(names),
+        "all": show_all,
+        "ids": [] if show_all else ids,
+        "here_url": urls["all_url"] if names and show_all else urls["board_url"],
+        **urls,
+    }
+
+
 @app.route("/dispatch/start", methods=["GET", "POST"])
 @roles_required("dispatch", "admin")
 def dispatch_start():
@@ -4397,6 +4455,8 @@ def dispatch_dashboard():
         }
     if not request.args.get("search") and not request.args.get("depot_id"):
         record_dispatch_presence(user["id"], "board", selected_group_set)
+    if request.headers.get("X-Requested-With") != "dispatch-refresh":
+        remember_board_regions(selected_group_set)
     reach = driver_reach(item["driver_user_id"] for item in requests)
     for item in requests:
         item["reach"] = reach.get(item["driver_user_id"], "off")
@@ -4942,7 +5002,7 @@ def dispatch_dashboard():
           </div>
         </details>
         <button id="multi-select-toggle" class="btn ghost compact" type="button" title="Tick requests to delete them">Select</button>
-        <a class="btn compact" href="{{ url_for('dispatch_messages') }}">Message a driver</a>
+        <a class="btn compact" href="{{ url_for('dispatch_messages', group_id=selected_group_set|sort) }}">Message a driver</a>
         <a class="btn ghost compact" href="{{ url_for('dispatch_drivers') }}" title="Who's on the app now, and who'll get a notification"><span class="reach-dot app"></span>Drivers on now: {{ drivers_on }}</a>
         <span class="live-indicator" id="dispatch-live-status">Live</span>
       </div>
@@ -5974,9 +6034,24 @@ DRIVER_GROUPS = [
 ]
 
 
-def driver_roster(user):
-    """Drivers this person can message, grouped by how reachable they are right now."""
-    drivers = with_reach(message_driver_options(user))
+def drivers_running_in(group_ids):
+    """Drivers whose current shift is from a depot in these regions, wherever their home depot is."""
+    depots = {depot["name"] for depot in depot_options(active_only=False) if depot["group_id"] in group_ids}
+    cutoff = time.time() - app.config["SHIFT_HOURS"] * 3600
+    return {i for i, seen in list(DRIVER_SEEN.items()) if seen.get("at", 0) >= cutoff and seen.get("depot") in depots}
+
+
+def driver_roster(user, group_ids=None, always=None):
+    """Drivers this person can message, grouped by how reachable they are right now.
+
+    group_ids: only drivers based in, or running from, these regions (none = everyone).
+    always: a driver to include whatever their region (the one already picked).
+    """
+    drivers = message_driver_options(user)
+    if group_ids:
+        running = drivers_running_in(group_ids)
+        drivers = [d for d in drivers if d["region_id"] in group_ids or d["id"] in running or d["id"] == always]
+    drivers = with_reach(drivers)
     now = time.time()
     for driver in drivers:
         seen = DRIVER_SEEN.get(driver["id"]) or {}
@@ -6060,7 +6135,7 @@ def message_driver_options(user):
         params = list(scope)
     return rows_to_dicts(query_all(
         f"""
-        SELECT u.id, u.display_name, u.driver_number, d.name AS depot_name
+        SELECT u.id, u.display_name, u.driver_number, d.name AS depot_name, d.dispatcher_group_id AS region_id
         FROM users u
         LEFT JOIN depots d ON d.id = u.home_depot_id
         WHERE COALESCE(u.access_role, u.role) = 'driver' AND u.active = 1{where}
@@ -6184,11 +6259,22 @@ def dispatch_messages():
         # Depot users see messages to their own depots' drivers, from anyone.
         where = f" AND u.home_depot_id IN ({','.join('?' for _ in scope) or 'NULL'})"
         params += list(scope)
+        regions = None
+    else:
+        regions = region_scope(user, "dispatch_messages")
+        if regions["ids"]:
+            running = sorted(drivers_running_in(regions["ids"]))
+            where = (
+                f" AND (d.dispatcher_group_id IN ({','.join('?' for _ in regions['ids'])})"
+                f" OR u.id IN ({','.join('?' for _ in running) or 'NULL'}))"
+            )
+            params += regions["ids"] + running
     sent = rows_to_dicts(query_all(
         f"""
         SELECT m.*, u.display_name AS driver_name, u.driver_number
         FROM driver_messages m
         LEFT JOIN users u ON u.id = m.driver_user_id
+        LEFT JOIN depots d ON d.id = u.home_depot_id
         WHERE m.created_at >= ?{where}
         ORDER BY m.id DESC
         LIMIT 200
@@ -6206,10 +6292,12 @@ def dispatch_messages():
       </div>
       {% if user.role == 'depot' %}<a class="btn ghost" href="{{ url_for('depot_access_dashboard') }}">Back to depot people</a>{% else %}<a class="btn ghost" href="{{ url_for('dispatch_dashboard') }}">Back to board</a>{% endif %}
     </section>
+    {% if regions %}{% include "region_switch" %}{% endif %}
     <div class="grid two">
       <section class="panel">
         <div class="item-head"><h2 style="margin:0">New message</h2><a class="btn ghost compact" href="{{ url_for('dispatch_drivers') }}">Who's on now</a></div>
         <form method="post">
+          {% if regions %}<input type="hidden" name="return_to" value="{{ regions.here_url }}">{% endif %}
           {% include "driver_picker" %}
           <div class="field">
             <label for="message-body">Message</label>
@@ -6232,7 +6320,7 @@ def dispatch_messages():
               <div class="meta">From {{ item.sender_name }} · {{ item.when }}{% if item.request_id %} · About request #{{ item.request_id }}{% endif %}</div>
             </article>
           {% else %}
-            <div class="item"><p>No messages sent yet.</p></div>
+            <div class="item"><p>{% if regions and regions.ids %}No messages to these drivers yet.{% else %}No messages sent yet.{% endif %}</p></div>
           {% endfor %}
         </div>
       </section>
@@ -6245,7 +6333,8 @@ def dispatch_messages():
     return render_page(
         "Driver messages",
         body,
-        groups=driver_roster(user),
+        groups=driver_roster(user, regions["ids"] if regions else None, always=chosen),
+        regions=regions,
         user=user,
         sent=sent,
         chosen=chosen,
@@ -6271,10 +6360,8 @@ def dispatch_drivers():
     <section class="panel">
       <input id="roster-search" type="search" placeholder="Search name, depot or truck" autocomplete="off" style="max-width:340px">
       {% for group in groups %}
-        {% if group.key == 'off' %}<details class="roster-group" id="roster-off">{% else %}<div class="roster-group">{% endif %}
-          {% if group.key == 'off' %}<summary>{% endif %}
-          <h2><span class="reach-dot {{ group.key }}"></span>{{ group.title }} <span class="muted">({{ group.drivers|length }})</span></h2>
-          {% if group.key == 'off' %}</summary>{% endif %}
+        <details class="roster-group" data-group="{{ group.key }}">
+          <summary><h2><span class="reach-dot {{ group.key }}"></span>{{ group.title }} <span class="muted">({{ group.drivers|length }})</span></h2></summary>
           <p class="muted roster-hint">{{ group.hint }}</p>
           {% if group.drivers %}
             <div class="table-wrap"><table class="roster">
@@ -6293,19 +6380,38 @@ def dispatch_drivers():
           {% else %}
             <p class="muted">Nobody right now.</p>
           {% endif %}
-        {% if group.key == 'off' %}</details>{% else %}</div>{% endif %}
+        </details>
       {% endfor %}
+      <p id="roster-none" class="muted" hidden style="margin:14px 0 0">No drivers match.</p>
     </section>
     <script>
       (function () {
         const search = document.getElementById("roster-search");
+        const groups = [...document.querySelectorAll(".roster-group")];
+        // Lists start closed, but the page's own refresh keeps open the ones you opened.
+        const OPEN_KEY = "drivers-open";
+        const reopen = (sessionStorage.getItem(OPEN_KEY) || "").split(" ");
+        sessionStorage.removeItem(OPEN_KEY);
+        groups.forEach((g) => { if (reopen.includes(g.dataset.group)) g.open = true; });
+        let openBefore = null;  // which lists were open before searching
         search.addEventListener("input", () => {
           const q = search.value.trim().toLowerCase();
-          document.querySelectorAll(".roster tbody tr").forEach((tr) => { tr.hidden = q && !tr.dataset.search.includes(q); });
-          if (q) document.getElementById("roster-off").open = true;
+          if (q && !openBefore) openBefore = groups.filter((g) => g.open);
+          let shown = 0;
+          groups.forEach((g) => {
+            let matches = 0;
+            g.querySelectorAll("tbody tr").forEach((tr) => { tr.hidden = Boolean(q) && !tr.dataset.search.includes(q); if (!tr.hidden) matches++; });
+            g.hidden = Boolean(q) && !matches;
+            if (q) g.open = matches > 0;
+            shown += matches;
+          });
+          if (!q && openBefore) { groups.forEach((g) => { g.open = openBefore.includes(g); }); openBefore = null; }
+          document.getElementById("roster-none").hidden = !q || shown > 0;
         });
         setInterval(() => {
-          if (!search.value && document.visibilityState === "visible") location.reload();
+          if (search.value || document.visibilityState !== "visible") return;
+          sessionStorage.setItem(OPEN_KEY, groups.filter((g) => g.open).map((g) => g.dataset.group).join(" "));
+          location.reload();
         }, 30000);
       })();
     </script>
@@ -6444,10 +6550,33 @@ def audit_day_range(day):
         return None
 
 
-def audit_rows(days, show="all", search="", day="", before=0):
+def audit_region_filter(group_ids):
+    """SQL for lines about these regions. Lines keep the region's name from the time, so if
+    that region has since been renamed or deleted, the depot decides. Lines about no
+    region or depot at all always show."""
+    regions = group_options(active_only=False)
+    names = [region["name"] for region in regions if region["id"] in group_ids]
+    current = [region["name"] for region in regions]
+    depots = [depot["name"] for depot in depot_options(active_only=False) if depot["group_id"] in group_ids]
+
+    def marks(values):
+        return ",".join("?" for _ in values) or "NULL"
+
+    sql = (
+        f"(region_name IN ({marks(names)}) OR (region_name NOT IN ({marks(current)})"
+        f" AND (depot_name = '' OR depot_name IN ({marks(depots)}))))"
+    )
+    return sql, names + current + depots
+
+
+def audit_rows(days, show="all", search="", day="", before=0, group_ids=None):
     """One page of the log, newest first, plus one extra line if there are more."""
     where = ["created_at >= ?"]
     params = [audit_cutoff(days)]
+    if group_ids:
+        sql, values = audit_region_filter(group_ids)
+        where.append(sql)
+        params += values
     if show != "all":
         where.append("direction = ?")
         params.append(show)
@@ -6496,7 +6625,8 @@ def audit_log():
     before = request.args.get("before", "")
     before = int(before) if re.fullmatch(r"[0-9]{1,9}", before) else 0
     days = audit_days()
-    rows = audit_rows(days, show, search, day, before)
+    regions = region_scope(current_user(), "audit_log", show=show, q=search, day=day)
+    rows = audit_rows(days, show, search, day, before, regions["ids"])
     older = rows[AUDIT_PAGE_SIZE - 1]["id"] if len(rows) > AUDIT_PAGE_SIZE else None
     by_day = []
     for row in rows[:AUDIT_PAGE_SIZE]:
@@ -6518,16 +6648,19 @@ def audit_log():
         <p>Messages in and out, and who changed or deleted a request. Newest first.</p>
       </div>
     </section>
+    {% include "region_switch" %}
+    {% set all = 'all' if regions.label and regions.all else None %}
     <section class="panel tight audit-tools">
       <nav class="segmented" aria-label="What to show">
-        {% for key, label in choices %}<a class="{{ 'active' if key == show }}" href="{{ url_for('audit_log', show=key, q=search or None, day=day or None) }}">{{ label }}</a>{% endfor %}
+        {% for key, label in choices %}<a class="{{ 'active' if key == show }}" href="{{ url_for('audit_log', show=key, q=search or None, day=day or None, regions=all) }}">{{ label }}</a>{% endfor %}
       </nav>
       <form method="get">
         <input type="hidden" name="show" value="{{ show }}">
+        {% if all %}<input type="hidden" name="regions" value="all">{% endif %}
         <input type="search" name="q" value="{{ search }}" maxlength="80" placeholder="Name, truck, words or #number" aria-label="Search the log">
         <input type="date" name="day" value="{{ day }}" aria-label="Only this day">
         <button class="btn compact" type="submit">Find</button>
-        {% if search or day %}<a class="btn ghost compact" href="{{ url_for('audit_log', show=show) }}">Clear</a>{% endif %}
+        {% if search or day %}<a class="btn ghost compact" href="{{ url_for('audit_log', show=show, regions=all) }}">Clear</a>{% endif %}
       </form>
     </section>
     <section class="panel audit-panel">
@@ -6554,12 +6687,12 @@ def audit_log():
           </article>
         {% endfor %}
       {% else %}
-        <p class="audit-none">{% if search or day or show != 'all' or before %}Nothing found. Try <a href="{{ url_for('audit_log') }}">showing everything</a>.{% else %}Nothing yet. New messages and actions will show up here.{% endif %}</p>
+        <p class="audit-none">{% if search or day or show != 'all' or before or regions.ids %}Nothing found. Try <a href="{{ url_for('audit_log', regions='all' if regions.label else None) }}">showing everything</a>.{% else %}Nothing yet. New messages and actions will show up here.{% endif %}</p>
       {% endfor %}
       {% if older or before %}
         <div class="audit-pages">
-          {% if before %}<a class="btn ghost compact" href="{{ url_for('audit_log', show=show, q=search or None, day=day or None) }}">Back to newest</a>{% endif %}
-          {% if older %}<a class="btn ghost compact" href="{{ url_for('audit_log', show=show, q=search or None, day=day or None, before=older) }}">Older</a>{% endif %}
+          {% if before %}<a class="btn ghost compact" href="{{ url_for('audit_log', show=show, q=search or None, day=day or None, regions=all) }}">Back to newest</a>{% endif %}
+          {% if older %}<a class="btn ghost compact" href="{{ url_for('audit_log', show=show, q=search or None, day=day or None, before=older, regions=all) }}">Older</a>{% endif %}
         </div>
       {% endif %}
     </section>
@@ -6581,6 +6714,7 @@ def audit_log():
         "Audit log",
         body,
         by_day=by_day,
+        regions=regions,
         choices=AUDIT_SHOW,
         show=show,
         search=search,
@@ -6796,8 +6930,11 @@ def admin_dashboard():
         LEFT JOIN depots d ON d.id = u.home_depot_id
         ORDER BY u.active DESC, effective_role, COALESCE(d.name, ''), u.display_name
     """)]
+    depots_by_user = {}
+    for row in query_all("SELECT user_id, depot_id FROM user_depots"):
+        depots_by_user.setdefault(row["user_id"], []).append(row["depot_id"])
     for item in users:
-        item["depot_ids"] = [row["depot_id"] for row in query_all("SELECT depot_id FROM user_depots WHERE user_id = ?", (item["id"],))]
+        item["depot_ids"] = depots_by_user.get(item["id"], [])
     pending_rows = query_all("""
         SELECT home_depot_id, COUNT(*) AS pending_count
         FROM users
@@ -6971,22 +7108,28 @@ def admin_dashboard():
       {% endmacro %}
 
       {% set drivers = users|selectattr('effective_role', 'equalto', 'driver')|list %}
+      {% macro people_group(key, title, people) %}
+        <details class="people-group" data-group="{{ key }}">
+          <summary id="admin-{{ key }}">{{ title }} <span class="tab-count people-count">{{ people|length }}</span></summary>
+          {% for item in people %}{{ user_record(item) }}{% endfor %}
+        </details>
+      {% endmacro %}
       <div class="people-list" id="people-list">
         {% for role_key, role_label in [('admin','Admins'), ('dispatch','Dispatchers'), ('depot','Depot staff')] %}
           {% set role_users = users|selectattr('effective_role', 'equalto', role_key)|list %}
           {% if role_users %}
-            <div class="people-group"><h3>{{ role_label }} <span class="small">{{ role_users|length }}</span></h3>{% for item in role_users %}{{ user_record(item) }}{% endfor %}</div>
+            {{ people_group(role_key, role_label, role_users) }}
           {% endif %}
         {% endfor %}
         {% for depot in depots_all %}
           {% set depot_drivers = drivers|selectattr('home_depot_id', 'equalto', depot.id)|list %}
           {% if depot_drivers %}
-            <div class="people-group" id="admin-driver-depot-{{ depot.id }}"><h3>Drivers · {{ depot.name }} <span class="small">{{ depot_drivers|length }}</span></h3>{% for item in depot_drivers %}{{ user_record(item) }}{% endfor %}</div>
+            {{ people_group('driver-depot-' ~ depot.id, 'Drivers · ' ~ depot.name, depot_drivers) }}
           {% endif %}
         {% endfor %}
         {% set unassigned_drivers = drivers|selectattr('home_depot_id', 'none')|list %}
         {% if unassigned_drivers %}
-          <div class="people-group"><h3>Drivers · no home depot <span class="small">{{ unassigned_drivers|length }}</span></h3>{% for item in unassigned_drivers %}{{ user_record(item) }}{% endfor %}</div>
+          {{ people_group('driver-no-depot', 'Drivers · no home depot', unassigned_drivers) }}
         {% endif %}
         <p class="small empty-group" id="people-none" hidden>Nobody matches.</p>
       </div>
@@ -7087,6 +7230,7 @@ def admin_dashboard():
         tabs.querySelectorAll("a").forEach((a) => a.classList.toggle("on", a.dataset.tab === name));
         localStorage.setItem("admin-tab", name);
         const target = scrollTo && document.getElementById(scrollTo);
+        if (target && target.closest(".people-group")) target.closest(".people-group").open = true;
         if (target && !["buttons", "users", "setup"].includes(scrollTo)) target.scrollIntoView({block: "start"});
         else window.scrollTo(0, 0);
       }
@@ -7122,11 +7266,24 @@ def admin_dashboard():
 
       // Search and filter
       const search = document.getElementById("people-search");
+      const peopleList = document.getElementById("people-list");
+      const peopleGroups = [...peopleList.querySelectorAll(".people-group")];
+      // Lists start closed. After saving someone, the lists that were open open again.
+      const OPEN_KEY = "admin-people-open";
+      const reopen = (sessionStorage.getItem(OPEN_KEY) || "").split(" ");
+      sessionStorage.removeItem(OPEN_KEY);
+      peopleGroups.forEach((g) => { if (reopen.includes(g.dataset.group)) g.open = true; });
+      peopleList.addEventListener("submit", (e) => {
+        if (!e.defaultPrevented) sessionStorage.setItem(OPEN_KEY, peopleGroups.filter((g) => g.open).map((g) => g.dataset.group).join(" "));
+      });
       let filter = "all";
+      let openBefore = null;  // which lists were open before searching
       function applyPeople() {
         const q = search.value.trim().toLowerCase();
+        const narrowed = Boolean(q) || filter !== "all";
+        if (narrowed && !openBefore) openBefore = peopleGroups.filter((g) => g.open);
         let shown = 0;
-        document.querySelectorAll("#people-list .people-group").forEach((g) => {
+        peopleGroups.forEach((g) => {
           let groupShown = 0;
           g.querySelectorAll(".person").forEach((p) => {
             const matchFilter = filter === "all" || (filter === "off" ? p.dataset.on === "0" : p.dataset.role === filter);
@@ -7134,7 +7291,12 @@ def admin_dashboard():
             p.hidden = !ok; if (ok) groupShown++;
           });
           g.hidden = !groupShown; shown += groupShown;
+          g.querySelector(".people-count").textContent = groupShown;
         });
+        // A search opens the lists with a match; a filter that leaves one list opens it.
+        const left = peopleGroups.filter((g) => !g.hidden);
+        if (narrowed) left.forEach((g) => { g.open = q.length > 1 || left.length === 1; });
+        else if (openBefore) { peopleGroups.forEach((g) => { g.open = openBefore.includes(g); }); openBefore = null; }
         document.getElementById("people-none").hidden = shown > 0;
       }
       search.addEventListener("input", applyPeople);

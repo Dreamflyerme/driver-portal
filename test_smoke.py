@@ -1465,6 +1465,263 @@ class AuditLogTest(PortalTestCase):
         self.assertEqual(portal.DB_STATS["connections"], before)
 
 
+class StarterListTest(PortalTestCase):
+    """The built-in regions, depots, buttons and desks are for a brand-new database only."""
+
+    def restart(self):
+        portal.app.config.pop("_DB_READY_FOR", None)
+        portal.init_db()
+
+    def names(self, table, column="name"):
+        return {row[column] for row in portal.query_all(f"SELECT {column} FROM {table}")}
+
+    def test_new_database_gets_the_starter_lists(self):
+        self.assertEqual(len(self.names("dispatcher_groups")), 7)
+        self.assertIn("Kauri", self.names("depots"))
+        self.assertIn("CIPs", self.names("request_types", "label"))
+        self.assertIn("Central South", self.names("desk_profiles"))
+
+    def test_deleted_and_renamed_items_stay_that_way_after_a_restart(self):
+        admin = portal.app.test_client()
+        admin.post("/login", data={"username": "admin", "password": "admin123"})
+        ids = {name: portal.query_one(f"SELECT id FROM {table} WHERE {column} = ?", (name,))["id"] for table, column, name in [
+            ("dispatcher_groups", "name", "Lower South/Upper North"), ("depots", "name", "Kauri"), ("depots", "name", "Winton"),
+            ("request_types", "label", "Free Text"), ("desk_profiles", "name", "Upper North/Lower South"),
+        ]}
+        admin.post(f"/admin/groups/{ids['Lower South/Upper North']}/delete")
+        admin.post(f"/admin/depots/{ids['Winton']}/delete")
+        admin.post(f"/admin/request-types/{ids['Free Text']}/delete")
+        admin.post(f"/admin/desk-profiles/{ids['Upper North/Lower South']}/delete")
+        portal.execute("UPDATE request_types SET label = 'CIP changes' WHERE label = 'CIPs'")
+        portal.execute("UPDATE depots SET name = 'Kauri North' WHERE name = 'Kauri'")
+        portal.execute("DELETE FROM desk_profile_groups")
+        before = {table: self.names(table, column) for table, column in [
+            ("dispatcher_groups", "name"), ("depots", "name"), ("request_types", "label"), ("desk_profiles", "name"),
+        ]}
+        self.assertNotIn("Lower South/Upper North", before["dispatcher_groups"])
+        self.restart()
+        self.restart()
+        for table, names in before.items():
+            self.assertEqual(self.names(table, "label" if table == "request_types" else "name"), names, table)
+        self.assertEqual(portal.query_all("SELECT * FROM desk_profile_groups"), [])
+        admin.get("/admin")  # shows the "deleted" confirmations once
+        self.assertNotIn("Lower South/Upper North", admin.get("/admin").get_data(as_text=True))
+
+
+class BoardRegionsTest(PortalTestCase):
+    """Message a driver, what's been sent, and the Audit log follow the regions on the board."""
+
+    def setUp(self):
+        super().setUp()
+        portal.DRIVER_SEEN.clear()
+        portal._audit_cleared.clear()
+        self.depots = {d["name"]: d["id"] for d in portal.query_all("SELECT id, name FROM depots")}
+        self.groups = {g["name"]: g["id"] for g in portal.group_options()}
+        self.drivers = {name: self.add_driver(name, depot) for name, depot in [
+            ("Clara Clandeboye", "Clandeboye"), ("Ash Burton", "Ashburton"), ("Kay Kauri", "Kauri"), ("Nora Nodepot", None),
+        ]}
+        self.dispatch = self.client_for("demo_dispatch", "dispatch123")
+
+    def tearDown(self):
+        portal.DRIVER_SEEN.clear()
+        super().tearDown()
+
+    def client_for(self, username, password):
+        client = portal.app.test_client()
+        client.post("/login", data={"username": username, "password": password})
+        return client
+
+    def add_driver(self, name, depot):
+        return portal.execute(
+            "INSERT INTO users (username, display_name, password_hash, role, active, created_at, home_depot_id) VALUES (?, ?, 'x', 'driver', 1, ?, ?)",
+            (name.split()[0].lower(), name, portal.now_iso(), self.depots.get(depot)),
+        )
+
+    def board(self, *regions, client=None, **headers):
+        return (client or self.dispatch).get("/dispatch", query_string=[("group_id", self.groups[r]) for r in regions], headers=headers)
+
+    def messages(self, query="", client=None):
+        page = (client or self.dispatch).get("/dispatch/messages" + query).get_data(as_text=True)
+        listed = {name for name, i in self.drivers.items() if f'name="driver_user_id" value="{i}"' in page}
+        return page, listed
+
+    def test_picker_follows_the_board(self):
+        self.board("Clandeboye")
+        page, listed = self.messages()
+        self.assertEqual(listed, {"Clara Clandeboye", "Ash Burton"})  # Ashburton is in the Clandeboye region
+        self.assertIn("My board: Clandeboye", page)
+        self.assertIn("Look in all regions", page)
+        self.assertEqual(self.messages("?regions=all")[1], set(self.drivers))
+        self.assertEqual(self.messages()[1], {"Clara Clandeboye", "Ash Burton"})  # back to the board next time
+        self.board("Clandeboye", "Lower South/Upper North")
+        self.assertEqual(self.messages()[1], {"Clara Clandeboye", "Ash Burton", "Kay Kauri"})
+
+    def test_a_board_showing_everything_shows_everyone(self):
+        self.board()
+        page, listed = self.messages()
+        self.assertEqual(listed, set(self.drivers))
+        self.assertNotIn("My board:", page)
+
+    def test_the_boards_link_names_its_regions(self):
+        darfield = self.board("Darfield").get_data(as_text=True)
+        self.board("Clandeboye")  # a second board, opened later in another tab
+        self.assertIn(f'href="/dispatch/messages?group_id={self.groups["Darfield"]}"', darfield)
+        page, listed = self.messages(f"?group_id={self.groups['Darfield']}")
+        self.assertEqual(listed, set())
+        self.assertIn("My board: Darfield", page)
+        all_link = page.split('class="segmented region-switch"')[1].split("</nav>")[0].split('href="')[2].split('"')[0]
+        self.assertIn("regions=all", all_link)
+        self.assertIn(f"group_id={self.groups['Darfield']}", all_link)  # so switching back returns to Darfield
+
+    def test_a_boards_own_refresh_does_not_change_the_regions(self):
+        self.board("Clandeboye")
+        self.board("Darfield", **{"X-Requested-With": "dispatch-refresh"})
+        self.assertIn("My board: Clandeboye", self.messages()[0])
+
+    def test_running_from_a_depot_here_counts(self):
+        portal.DRIVER_SEEN[self.drivers["Kay Kauri"]] = {"at": time.time() - 3600, "truck": "T9", "depot": "Clandeboye"}
+        portal.DRIVER_SEEN[self.drivers["Nora Nodepot"]] = {"at": time.time() - 20 * 3600, "truck": "T8", "depot": "Clandeboye"}  # an old shift
+        self.board("Clandeboye")
+        self.dispatch.post("/dispatch/messages", data={"driver_user_id": self.drivers["Kay Kauri"], "body": "Up from Kauri"})
+        page, listed = self.messages()
+        self.assertEqual(listed, {"Clara Clandeboye", "Ash Burton", "Kay Kauri"})
+        self.assertIn("Up from Kauri", page)
+
+    def test_a_driver_picked_elsewhere_is_still_listed(self):
+        self.board("Clandeboye")
+        page, listed = self.messages(f"?driver={self.drivers['Kay Kauri']}")
+        self.assertIn("Kay Kauri", listed)
+        self.assertNotIn("Nora Nodepot", listed)
+
+    def test_sent_list_follows_the_board(self):
+        self.board("Clandeboye")
+        page = self.messages("?regions=all")[0]
+        self.assertIn('name="return_to" value="/dispatch/messages?regions=all"', page)
+        for name, body in [("Clara Clandeboye", "Hello Clara"), ("Kay Kauri", "Hello Kay"), ("Nora Nodepot", "Hello Nora")]:
+            response = self.dispatch.post("/dispatch/messages", data={"driver_user_id": self.drivers[name], "body": body, "return_to": "/dispatch/messages?regions=all"})
+            self.assertTrue(response.headers["Location"].endswith("/dispatch/messages?regions=all"))
+        page = self.messages()[0]
+        self.assertIn("Hello Clara", page)
+        self.assertNotIn("Hello Kay", page)
+        self.assertNotIn("Hello Nora", page)
+        page = self.messages("?regions=all")[0]
+        for body in ("Hello Clara", "Hello Kay", "Hello Nora"):
+            self.assertIn(body, page)
+
+    def test_default_regions_apply_before_the_board_is_opened(self):
+        user_id = portal.query_one("SELECT id FROM users WHERE username = 'demo_dispatch'")["id"]
+        portal.execute("INSERT INTO dispatch_preferences (user_id, dispatcher_group_id) VALUES (?, ?)", (user_id, self.groups["Darfield"]))
+        self.assertIn("My board: Darfield", self.messages()[0])
+        desk = portal.query_one("SELECT id FROM desk_profiles WHERE name = 'Central South'")["id"]
+        portal.execute("UPDATE users SET default_desk_profile_id = ? WHERE id = ?", (desk, user_id))
+        self.assertIn("My board: Darfield, Clandeboye", self.messages()[0])
+        self.assertEqual(self.messages()[1], {"Clara Clandeboye", "Ash Burton"})
+
+    def test_a_deleted_region_is_forgotten(self):
+        self.board("Darfield")
+        portal.execute("DELETE FROM dispatcher_groups WHERE name = 'Darfield'")
+        page, listed = self.messages()
+        self.assertEqual(listed, set(self.drivers))
+        self.assertNotIn("My board:", page)
+
+    def test_audit_log_follows_the_board(self):
+        for name, depot, note in [("Sam", "Clandeboye", "from the south"), ("Tom", "Kauri", "from the north")]:
+            driver = self.client_for("demo_driver", "driver123")
+            driver.post("/driver/profile", data={"driver_name": name, "truck_number": "T1", "depot_id": self.depots[depot]})
+            rt = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")["id"]
+            driver.post("/driver/request", data={"request_type_id": rt, "note": note}, headers={"X-Requested-With": "fetch"})
+        self.dispatch.post("/dispatch/messages", data={"driver_user_id": self.drivers["Kay Kauri"], "body": "Message for Kay"})
+        self.client_for("admin", "admin123").post("/audit-log/keep", data={"days": "40"})
+
+        def log(query=""):
+            page = self.dispatch.get("/audit-log" + query).get_data(as_text=True)
+            return page, [text for text in ("from the south", "from the north", "Message for Kay", "From 30 days") if text in page]
+
+        self.board("Clandeboye")
+        page, found = log()
+        self.assertEqual(found, ["from the south", "From 30 days"])  # a line about no region always shows
+        self.assertIn("My board: Clandeboye", page)
+        self.assertIn("/audit-log?regions=all", page)
+        self.assertEqual(len(log("?regions=all")[1]), 4)
+        page, found = log("?regions=all&show=in&q=from")
+        self.assertEqual(found, ["from the south", "from the north"])
+        self.assertIn('<input type="hidden" name="regions" value="all">', page)  # Find keeps All regions
+        self.assertIn("/audit-log?show=out&amp;q=from&amp;regions=all", page)
+        page, found = log("?q=north")
+        self.assertEqual(found, [])
+        self.assertIn('Try <a href="/audit-log?regions=all">showing everything</a>', page)
+        self.board("Lower South/Upper North")
+        self.assertEqual(log()[1], ["from the north", "Message for Kay", "From 30 days"])
+        # Older lines keep the old name when a region is renamed; the depot still places them.
+        portal.execute("UPDATE dispatcher_groups SET name = 'The North' WHERE name = 'Lower South/Upper North'")
+        self.assertEqual(log()[1], ["from the north", "Message for Kay", "From 30 days"])
+        self.board()
+        self.assertEqual(len(log()[1]), 4)
+
+    def test_depot_users_have_no_board(self):
+        admin = self.client_for("admin", "admin123")
+        admin.post("/admin/users/create", data={"username": "depot1", "display_name": "Dee", "password": "pass123", "role": "depot"})
+        user_id = portal.query_one("SELECT id FROM users WHERE username = 'depot1'")["id"]
+        portal.execute("UPDATE users SET must_change_password = 0 WHERE id = ?", (user_id,))
+        admin.post(f"/admin/users/{user_id}/depots", data={"depot_id": [self.depots["Kauri"]]})
+        page, listed = self.messages("?regions=all", client=self.client_for("depot1", "pass123"))
+        self.assertEqual(listed, {"Kay Kauri"})  # asking for all regions doesn't widen what a depot sees
+        self.assertNotIn("region-switch\"", page)
+
+    def test_long_lists_start_closed(self):
+        page = self.client_for("admin", "admin123").get("/admin").get_data(as_text=True)
+        lists = page.split('<details class="people-group" ')[1:]
+        self.assertEqual(len(lists), 6)  # admins, dispatchers, three depots, no home depot
+        for part in lists:
+            self.assertNotIn("open", part.split(">")[0])
+        self.assertIn("Drivers · Ashburton", page)
+        page = self.dispatch.get("/dispatch/drivers").get_data(as_text=True)
+        lists = page.split('<details class="roster-group" ')[1:]
+        self.assertEqual(len(lists), 3)
+        for part in lists:
+            self.assertNotIn("open", part.split(">")[0])
+
+
+class TypedTextIsSafeTest(PortalTestCase):
+    """Whatever people type is shown as plain text and never runs as code."""
+
+    def test_code_in_names_notes_and_messages_is_only_text(self):
+        bad = "<img src=x onerror=MARK>"
+
+        def client_for(username, password):
+            client = portal.app.test_client()
+            client.post("/login", data={"username": username, "password": password})
+            return client
+
+        driver, dispatch, admin = client_for("demo_driver", "driver123"), client_for("demo_dispatch", "dispatch123"), client_for("admin", "admin123")
+        depot = portal.query_one("SELECT id FROM depots ORDER BY id")["id"]
+        portal.execute("UPDATE dispatcher_groups SET name = ? WHERE id = (SELECT dispatcher_group_id FROM depots WHERE id = ?)", (bad + "region", depot))
+        region = portal.query_one("SELECT id FROM dispatcher_groups WHERE name = ?", (bad + "region",))["id"]
+        driver.post("/driver/profile", data={"driver_name": bad, "truck_number": bad, "depot_id": depot, "remember_defaults": "on"})
+        call_me = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")["id"]
+        driver.post("/driver/request", data={"request_type_id": call_me, "note": bad}, headers={"X-Requested-With": "fetch"})
+        request_id = portal.query_one("SELECT id FROM driver_requests")["id"]
+        driver_id = portal.query_one("SELECT id FROM users WHERE username = 'demo_driver'")["id"]
+        dispatch.post(f"/dispatch/request/{request_id}/acknowledge", data={"comment": bad})
+        for _ in range(2):
+            dispatch.post("/dispatch/messages", data={"driver_user_id": driver_id, "body": bad})
+        driver.post(f"/driver/messages/{portal.query_one('SELECT MIN(id) AS id FROM driver_messages')['id']}/ack")
+        dispatch.get(f"/dispatch?group_id={region}")
+        pages = {
+            "messages": dispatch.get("/dispatch/messages").get_data(as_text=True),
+            "drivers": dispatch.get("/dispatch/drivers").get_data(as_text=True),
+            "board": dispatch.get("/dispatch").get_data(as_text=True),
+            "log": dispatch.get("/audit-log").get_data(as_text=True),
+            "admin": admin.get("/admin").get_data(as_text=True),
+            "driver": driver.get("/driver").get_data(as_text=True),
+            "driver refresh": " ".join(v for k, v in driver.get("/api/driver/requests").get_json().items() if k.endswith("_html")),
+        }
+        for name, page in pages.items():
+            self.assertIn("&lt;img src=x onerror=MARK&gt;", page, name)
+            self.assertNotIn(bad, page, name)
+            self.assertNotIn("&amp;lt;", page, name)  # and it isn't made safe twice, which would look wrong
+
+
 class InstallGuideTest(PortalTestCase):
     def test_install_guide_is_public_and_linked_from_login(self):
         client = portal.app.test_client()
