@@ -68,6 +68,11 @@ If the database ever has to be started from scratch:
 - **Dispatchers, depot users and admins** are created in **Admin → Users → Add user** with a temporary password; they must change it at first login.
 - New drivers can be sent the install guide: https://driver-portal.onrender.com/install
 
+## Audit log
+
+- Dispatchers and admins open it from the top bar on a PC, or the account menu on a phone. It shows messages in and out, and who changed or deleted a request.
+- Lines are kept for 30 days. To change that, log in as an admin, scroll to the bottom of the page and click **Change**. A shorter time deletes the older lines for good. A longer time uses more of Neon's free storage.
+
 ## Reading feedback
 
 - Drivers and dispatchers tap **Feedback** in the top bar to send a note to the admins.

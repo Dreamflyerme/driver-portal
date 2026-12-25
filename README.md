@@ -24,6 +24,7 @@ On first run the app creates an admin account and demo driver/dispatch accounts.
 - `depot`: approves and manages drivers at their assigned depots, and can message those drivers (**Message a driver** on **Depot people**).
 - `dispatch` can also approve or decline driver access requests from the board (they show for the regions on the board).
 - `admin`: manages request buttons, people, regions, depots and desks, and reads **Feedback**.
+- `dispatch` and `admin` can open the **Audit log**: messages in and out, and who changed or deleted a request.
 
 Everyone else has a **Feedback** link in the top bar. What they send (with their name, truck and depot, device, and the page they were on) appears in **Feedback** for admins, with a red count of how many are waiting to be reviewed.
 

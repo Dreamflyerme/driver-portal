@@ -1241,6 +1241,230 @@ class FeedbackTest(PortalTestCase):
         self.assertEqual((row["kind"], row["page"]), ("Other", ""))
 
 
+class AuditLogTest(PortalTestCase):
+    """Every message in and out is kept in the log, along with who changed or deleted a request."""
+
+    def setUp(self):
+        super().setUp()
+        portal._audit_cleared.clear()
+        self.depots = {d["name"]: d["id"] for d in portal.query_all("SELECT id, name FROM depots")}
+        self.driver = self.client_for("demo_driver", "driver123")
+        self.driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depots["Clandeboye"]})
+        self.dispatch = self.client_for("demo_dispatch", "dispatch123")
+        self.admin = self.client_for("admin", "admin123")
+
+    def client_for(self, username, password):
+        client = portal.app.test_client()
+        client.post("/login", data={"username": username, "password": password})
+        return client
+
+    def send(self, label="Call Me Back", **data):
+        rt = portal.query_one("SELECT id FROM request_types WHERE label = ?", (label,))
+        response = self.driver.post("/driver/request", data={"request_type_id": rt["id"], **data}, headers={"X-Requested-With": "fetch"})
+        self.assertEqual(response.status_code, 201, response.data)
+        return portal.query_one("SELECT MAX(id) AS id FROM driver_requests")["id"]
+
+    def log(self):
+        return [dict(r) for r in portal.query_all("SELECT * FROM audit_log ORDER BY id")]
+
+    def lines(self):
+        return [(r["direction"], r["event"]) for r in self.log()]
+
+    def page(self, query="", client=None):
+        response = (client or self.dispatch).get("/audit-log" + query)
+        self.assertEqual(response.status_code, 200)
+        return response.get_data(as_text=True)
+
+    def old_line(self, days, body):
+        when = portal.utc_iso(portal.datetime.now(portal.timezone.utc) - portal.timedelta(days=days))
+        values = {name: "" for name in portal.AUDIT_COLUMNS}
+        values.update(created_at=when, direction="in", event="Old", driver_name="Sam", actor_role="driver", request_id=None, body=body)
+        portal.execute(
+            f"INSERT INTO audit_log ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)})", list(values.values())
+        )
+
+    def test_incoming_request_has_the_full_details(self):
+        request_id = self.send("CIPs", detail_cip_action="Add CIP End Of Day", note="Bay <b>2</b>")
+        row = self.log()[0]
+        self.assertEqual((row["direction"], row["event"], row["request_id"]), ("in", "CIPs", request_id))
+        self.assertEqual((row["driver_name"], row["truck_number"], row["depot_name"]), ("Sam", "T42", "Clandeboye"))
+        self.assertEqual((row["actor_name"], row["actor_login"]), ("Demo Driver", "demo_driver"))
+        self.assertIn("CIP action: Add CIP End Of Day", row["body"])
+        self.assertIn("Bay <b>2</b>", row["body"])
+        page = self.page()
+        self.assertIn("Bay &lt;b&gt;2&lt;/b&gt;", page)
+        self.assertIn("(account: Demo Driver)", page)  # the driver typed a different name for this shift
+        self.assertIn(f"Request #{request_id}", page)
+
+    def test_replies_and_messages_going_out(self):
+        request_id = self.send("CIPs", detail_cip_action="Add CIP End Of Day")
+        self.dispatch.post(f"/dispatch/request/{request_id}/acknowledge", data={"comment": "On to it"})
+        self.dispatch.post(f"/dispatch/request/{request_id}/complete")
+        driver_id = portal.query_one("SELECT id FROM users WHERE username = 'demo_driver'")["id"]
+        self.dispatch.post("/dispatch/messages", data={"driver_user_id": driver_id, "body": "Call the depot"})
+        message_id = portal.query_one("SELECT id FROM driver_messages")["id"]
+        self.driver.post(f"/driver/messages/{message_id}/ack")
+        self.driver.post(f"/driver/messages/{message_id}/ack")  # a second tap isn't logged again
+        self.assertEqual(self.lines(), [
+            ("in", "CIPs"),
+            ("out", "Reply to CIPs (acknowledged)"),
+            ("out", "Reply to CIPs (done)"),
+            ("out", "Message"),
+            ("action", "Tapped Got it"),
+        ])
+        rows = self.log()
+        self.assertEqual([r["body"] for r in rows[1:4]], ["On to it", "Dispatch has completed this request.", "Call the depot"])
+        self.assertEqual((rows[3]["actor_name"], rows[3]["driver_name"]), ("Demo Dispatch", "Demo Driver"))
+        self.assertEqual((rows[4]["actor_login"], rows[4]["body"], rows[4]["truck_number"]), ("demo_driver", "Call the depot", "T42"))
+
+    def test_a_refused_message_is_not_logged(self):
+        self.dispatch.post("/dispatch/messages", data={"driver_user_id": 9999, "body": "Hello"})
+        self.driver.post("/driver/request", data={"request_type_id": 9999})
+        self.driver.post("/driver/messages/9999/ack")
+        self.assertEqual(self.lines(), [])
+
+    def test_actions_say_who_did_what(self):
+        request_id = self.send("Split has been cleared", detail_supply_number="12345")  # a button that sends no reply
+        self.dispatch.post(f"/dispatch/request/{request_id}/complete")
+        self.dispatch.post(f"/dispatch/request/{request_id}/restore-acknowledged")
+        self.admin.post(f"/dispatch/request/{request_id}/reset")
+        self.admin.post(f"/dispatch/request/{request_id}/reset")  # already New: nothing happened
+        group = portal.query_one("SELECT id FROM dispatcher_groups WHERE name = 'Darfield'")["id"]
+        self.dispatch.post(f"/dispatch/request/{request_id}/reassign", data={"dispatcher_group_id": group})
+        self.dispatch.post(f"/dispatch/request/{request_id}/reassign", data={"dispatcher_group_id": group})  # same place
+        self.dispatch.post(f"/dispatch/request/{request_id}/note", data={"note": "Private thought"})
+        self.assertEqual([line[1] for line in self.lines()][1:], [
+            "Marked Done, no reply sent", "Back to Acknowledged", "Put back to New", "Moved to another region",
+        ])
+        rows = self.log()
+        self.assertEqual([r["actor_login"] for r in rows[1:]], ["demo_dispatch", "demo_dispatch", "admin", "demo_dispatch"])
+        self.assertEqual("Split has been cleared, from Clandeboye to Darfield", rows[-1]["body"])
+        self.assertNotIn("Private thought", self.page())
+
+    def test_an_empty_reply_is_logged_as_an_action(self):
+        request_id = self.send("CIPs", detail_cip_action="Add CIP End Of Day")
+        self.dispatch.post(f"/dispatch/request/{request_id}/acknowledge", data={"comment": " "})
+        self.dispatch.post(f"/dispatch/request/{request_id}/complete", data={"comment": ""})
+        self.assertEqual(self.lines()[1:], [("action", "Acknowledged, no reply sent"), ("action", "Marked Done, no reply sent")])
+        self.assertIsNone(portal.query_one("SELECT id FROM request_comments"))
+
+    def test_the_log_outlives_deleted_requests_and_people(self):
+        first, second, third = self.send(note="first one"), self.send(note="second one"), self.send(note="third one")
+        driver_id = portal.query_one("SELECT id FROM users WHERE username = 'demo_driver'")["id"]
+        self.dispatch.post("/dispatch/messages", data={"driver_user_id": driver_id, "body": "Call the depot", "request_id": first})
+        self.dispatch.post(f"/dispatch/request/{first}/delete")
+        self.admin.post("/dispatch/requests/delete-done", data={"request_id": [second, third]})
+        self.admin.post(f"/admin/users/{driver_id}/delete")
+        self.assertIsNone(portal.query_one("SELECT id FROM driver_requests"))
+        self.assertIsNone(portal.query_one("SELECT id FROM driver_messages"))
+        deleted = [r for r in self.log() if r["event"] == "Deleted a request"]
+        self.assertEqual([(r["actor_login"], r["request_id"]) for r in deleted], [("demo_dispatch", first), ("admin", second), ("admin", third)])
+        self.assertIn("second one", deleted[1]["body"])
+        page = self.page()
+        for text in ("first one", "second one", "third one", "Call the depot", "Deleted a request", "Sam"):
+            self.assertIn(text, page)
+
+    def test_a_change_and_its_line_are_saved_together(self):
+        original = portal.write_audit_entries
+
+        def broken(*args):
+            raise RuntimeError("log failed")
+
+        portal.write_audit_entries = broken
+        try:
+            with self.assertRaises(RuntimeError):
+                self.send(note="lost")
+        finally:
+            portal.write_audit_entries = original
+        self.assertIsNone(portal.query_one("SELECT id FROM driver_requests"))
+        self.send(note="kept")  # and the app carries on afterwards
+        self.assertEqual(len(self.log()), 1)
+
+    def test_only_dispatch_and_admins_can_open_it(self):
+        self.admin.post("/admin/users/create", data={"username": "depot1", "display_name": "Dee", "password": "pass123", "role": "depot"})
+        depot = self.client_for("depot1", "pass123")
+        depot.post("/account/password", data={"current_password": "pass123", "new_password": "newpass456", "confirm_password": "newpass456"})
+        for client in (self.driver, depot):
+            self.assertEqual(client.get("/audit-log").status_code, 403)
+            self.assertEqual(client.post("/audit-log/keep", data={"days": "7"}).status_code, 403)
+        self.assertEqual(portal.app.test_client().get("/audit-log").status_code, 302)
+        self.assertNotIn("/audit-log", self.driver.get("/driver").get_data(as_text=True))
+        self.assertIn('href="/audit-log"', self.dispatch.get("/dispatch").get_data(as_text=True))
+        self.assertIn("/audit-log/keep", self.page(client=self.admin))
+        self.assertNotIn("/audit-log/keep", self.page())  # dispatchers can look but not change it
+        self.assertEqual(self.dispatch.post("/audit-log/keep", data={"days": "7"}).status_code, 403)
+
+    def test_filters_and_search(self):
+        request_id = self.send(note="Gate is 100% stuck")
+        self.dispatch.post(f"/dispatch/request/{request_id}/acknowledge", data={"comment": "Ring the farm"})
+        self.assertNotIn("Ring the farm", self.page("?show=in"))
+        self.assertNotIn("Gate is", self.page("?show=out"))
+        self.assertIn("Nothing found", self.page("?show=action"))
+        for query in ("gate", "t42", "SAM", "clande", "100%25", f"%23{request_id}", "demo_driver"):
+            self.assertIn("Gate is 100% stuck", self.page(f"?q={query}"), query)
+        for query in ("100_", "zzz", "%25%25", "%00"):
+            self.assertEqual("Gate is" in self.page(f"?q={query}"), query == "%00", query)  # an empty search shows all
+        today = portal.datetime.now(portal.portal_timezone()).date()
+        self.assertIn("Gate is", self.page(f"?day={today}"))
+        self.assertIn("Nothing found", self.page(f"?day={today - portal.timedelta(days=1)}"))
+        for junk in ("?day=nonsense", "?day=0001-01-01", "?before=abc", "?show=junk", "?before=99999999999999"):
+            self.assertIn("Gate is", self.page(junk), junk)
+
+    def test_long_logs_are_split_into_pages(self):
+        original, portal.AUDIT_PAGE_SIZE = portal.AUDIT_PAGE_SIZE, 3
+        try:
+            for number in range(4):
+                self.send(note=f"note-{number}")
+            page = self.page()
+            self.assertNotIn("note-0", page)
+            self.assertIn("note-1", page)
+            older = portal.query_all("SELECT id FROM audit_log ORDER BY id")[1]["id"]
+            self.assertIn(f"before={older}", page)
+            page = self.page(f"?before={older}")
+            self.assertIn("note-0", page)
+            self.assertNotIn("note-1", page)
+            self.assertNotIn(">Older<", page)
+            self.assertIn("Back to newest", page)
+        finally:
+            portal.AUDIT_PAGE_SIZE = original
+
+    def test_old_lines_are_hidden_then_cleared(self):
+        self.old_line(29, "still here")
+        self.old_line(32, "too old")
+        page = self.page()
+        self.assertIn("still here", page)
+        self.assertNotIn("too old", page)
+        self.assertIn("Kept for <strong>30 days</strong>", page)
+        self.send(note="new")  # clearing happens along with the next line written
+        self.assertEqual([r["body"] for r in self.log()], ["still here", "new"])
+
+    def test_admin_changes_how_long_it_is_kept(self):
+        self.old_line(20, "three weeks")
+        self.old_line(2, "this week")
+        for bad in ("", "6", "731", "-7", "abc", "99999", "\u00b2"):
+            self.assertIn("Choose between 7 and 730 days", self.admin.post("/audit-log/keep", data={"days": bad}, follow_redirects=True).get_data(as_text=True))
+        self.assertEqual(portal.audit_days(), 30)
+        self.admin.post("/audit-log/keep", data={"days": "365"})
+        self.assertIn("three weeks", self.page())
+        portal.app.config.pop("_DB_READY_FOR", None)
+        portal.init_db()  # a restart keeps the choice and the log
+        self.assertEqual(portal.audit_days(), 365)
+        self.assertIn("three weeks", self.page())
+        self.admin.post("/audit-log/keep", data={"days": "7"})
+        self.assertNotIn("three weeks", [r["body"] for r in self.log()])
+        page = self.page()
+        self.assertIn("this week", page)
+        self.assertIn("From 365 days to 7 days", page)  # changing it leaves a line too
+
+    def test_reopening_an_unchanged_log_does_not_use_the_database(self):
+        self.send(note="hello")
+        self.page()
+        time.sleep(1.1)  # a new second, so anything built from "now" would differ
+        before = portal.DB_STATS["connections"]
+        self.assertIn("hello", self.page())
+        self.assertEqual(portal.DB_STATS["connections"], before)
+
+
 class InstallGuideTest(PortalTestCase):
     def test_install_guide_is_public_and_linked_from_login(self):
         client = portal.app.test_client()
@@ -1302,6 +1526,9 @@ class PostgresTranslationTest(unittest.TestCase):
             portal.to_postgres_sql("INSERT INTO users (username) VALUES (?)").endswith("RETURNING id")
         )
         self.assertIn("ILIKE", portal.to_postgres_sql("SELECT 1 WHERE note LIKE ?"))
+        self.assertEqual(
+            portal.to_postgres_sql("SELECT 1 WHERE body LIKE ? ESCAPE '!'"), "SELECT 1 WHERE body ILIKE %s ESCAPE '!'"
+        )
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "needs TEST_DATABASE_URL (Postgres)")

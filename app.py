@@ -262,6 +262,7 @@ TABLES_WITH_ID = {
     "push_subscriptions",
     "driver_messages",
     "feedback",
+    "audit_log",
 }
 
 _INSERT_OR_IGNORE = re.compile(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", re.IGNORECASE)
@@ -496,12 +497,20 @@ def query_one(sql, params=()):
     return _cached_read("one", sql, params)
 
 
-def execute(sql, params=()):
+def execute(sql, params=(), log=None):
+    """Write to the database and return the new row's id.
+
+    log: Audit Log lines (from audit_entry) to save in the same step, so a change
+    and its line in the log are either both saved or neither is.
+    """
     with closing(get_db()) as db:
         cur = db.execute(sql, params)
+        row_id = cur.lastrowid
+        if log:
+            write_audit_entries(db, log, row_id)
         db.commit()
         data_changed()
-        return cur.lastrowid
+        return row_id
 
 
 def ensure_column(db, table, column, definition):
@@ -672,6 +681,26 @@ def init_db():
                 setting TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            -- Deliberately not linked to requests or users: deleting those must
+            -- not remove or change what the log says happened.
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                event TEXT NOT NULL,
+                actor_name TEXT NOT NULL,
+                actor_login TEXT NOT NULL,
+                actor_role TEXT NOT NULL,
+                driver_name TEXT NOT NULL,
+                truck_number TEXT NOT NULL,
+                depot_name TEXT NOT NULL,
+                region_name TEXT NOT NULL,
+                request_id INTEGER,
+                body TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS audit_log_created_at ON audit_log (created_at);
             """
         )
         migrate_db(db)
@@ -2329,6 +2358,7 @@ BASE_TEMPLATE = """
     .account-name,.caret{display:none}
     .topbar-inner{flex-direction:row;align-items:center;padding:8px 0;min-height:52px}
     .brand img{height:28px!important}
+    .brand-short{font-size:0}  /* admins have more links: logo only, so the account button fits */
     .menu-button{padding:4px}
     .nav a.nav-link{padding:6px 8px;font-size:13px}
   }
@@ -2361,6 +2391,46 @@ BASE_TEMPLATE = """
     .request-buttons{grid-template-columns:1fr 1fr;gap:8px}
     .request-buttons .btn{min-height:64px;font-size:16px;padding:8px}
     .driver-send-panel{padding:12px}
+  }
+
+  /* ---- Audit log ---- */
+  .audit-hero{margin-bottom:12px}
+  .audit-hero h1{font-size:26px}
+  .audit-hero p{margin:4px 0 0}
+  .audit-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 10px;margin-bottom:10px}
+  .audit-tools .segmented{padding:3px;gap:2px}
+  .audit-tools .segmented a{padding:6px 11px;font-size:13px;font-weight:600}
+  .audit-tools form{display:flex;flex:1 1 380px;align-items:center;gap:8px;margin:0}
+  .audit-tools input{min-height:34px;padding:5px 10px;font-size:14px}
+  .audit-tools input[type=search]{flex:1 1 160px;min-width:0}
+  .audit-tools input[type=date]{flex:0 0 auto;width:150px}
+  .audit-panel{padding:4px 16px 12px}
+  .audit-day{margin:14px 0 4px;font-size:13px;color:var(--muted)}
+  .audit-row{display:grid;grid-template-columns:44px 58px minmax(0,1fr);gap:2px 10px;align-items:start;padding:8px 0;border-top:1px solid var(--line)}
+  .audit-time{font-size:14px;color:var(--muted);line-height:22px;font-variant-numeric:tabular-nums}
+  .audit-tag{justify-self:start;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:700;line-height:18px;background:#e2e8f0;color:#334155}
+  .audit-tag.in{background:#dbeafe;color:#1e40af}
+  .audit-tag.out{background:#dcfce7;color:#166534}
+  .audit-main{font-size:14px;line-height:1.45}
+  .audit-text{white-space:pre-wrap;overflow-wrap:anywhere}
+  .audit-facts{font-size:13px;color:var(--muted)}
+  .audit-none{margin:14px 0}
+  .audit-pages{display:flex;gap:8px;padding-top:12px;border-top:1px solid var(--line)}
+  .audit-keep{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:12px 2px 0;font-size:14px;color:var(--muted)}
+  .audit-keep summary{cursor:pointer;color:var(--blue);font-weight:600}
+  .audit-keep form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+  .audit-keep input{width:90px;min-height:34px;padding:5px 10px}
+  @media (max-width: 820px){
+    .audit-tools .segmented{display:flex;width:100%}
+    .audit-tools .segmented a{flex:1;text-align:center;padding:9px 4px}
+    .audit-tools form{flex:1 1 100%;flex-wrap:wrap}
+    .audit-tools input[type=search]{flex:1 1 100%}
+    .audit-tools input[type=date]{flex:1 1 130px}
+    .audit-tools input,.audit-tools .btn{min-height:44px;font-size:16px}
+    .audit-panel{padding:4px 12px 12px}
+    .audit-row{grid-template-columns:auto minmax(0,1fr)}
+    .audit-main{grid-column:1 / -1}
+    .audit-pages .btn{min-height:44px;flex:1}
   }
 
   /* ---- Dark theme (Account menu > Dark theme) ---- */
@@ -2483,21 +2553,27 @@ BASE_TEMPLATE = """
   html[data-theme=dark] .roster th{border-bottom:1px solid #2c3a4e}
   html[data-theme=dark] .feedback-kinds label{border:1px solid var(--line,#3a4659)}
   html[data-theme=dark] .feedback-kinds label:has(input:checked){background:#172a46;color:#93c5fd}
+  html[data-theme=dark] .audit-tag{background:#2a3547;color:#cbd5e1}
+  html[data-theme=dark] .audit-tag.in{background:#1c3557;color:#93c5fd}
+  html[data-theme=dark] .audit-tag.out{background:#17362a;color:#86efac}
+  html[data-theme=dark] .audit-keep summary{color:#93c5fd}
 </style>
 </head>
 <body>
   <header class="topbar">
     <div class="shell topbar-inner">
-      <div class="brand"><img src="{{ url_for('static', filename='quickdispatch-icon.svg') }}" alt="" style="height:34px;vertical-align:middle;margin-right:10px;">QuickDispatch</div>
+      <div class="brand{% if user and user.role == 'admin' %} brand-short{% endif %}"><img src="{{ url_for('static', filename='quickdispatch-icon.svg') }}" alt="" style="height:34px;vertical-align:middle;margin-right:10px;">QuickDispatch</div>
       <nav class="nav">
         {% if user %}
           {% set here = request.endpoint or '' %}
           {% if user.role == 'driver' %}<a class="nav-link{% if here.startswith('driver') %} here{% endif %}" href="{{ url_for('driver_home') }}">Driver</a>{% endif %}
           {% if user.role in ['dispatch', 'admin'] %}<a class="nav-link{% if here.startswith('dispatch') %} here{% endif %}" href="{{ url_for('dispatch_dashboard') }}">Dispatch</a>{% endif %}
+          {% if user.role == 'dispatch' %}<a class="nav-link pc-only{% if here == 'audit_log' %} here{% endif %}" href="{{ url_for('audit_log') }}">Audit log</a>{% endif %}
           {% if user.role == 'depot' %}<a class="nav-link{% if here.startswith('depot') %} here{% endif %}" href="{{ url_for('depot_access_dashboard') }}">Depot people</a>{% endif %}
           {% if user.role == 'admin' %}
             <a class="nav-link{% if here.startswith('admin') and here != 'admin_feedback' %} here{% endif %}" href="{{ url_for('admin_dashboard') }}">Admin</a>
             <a class="nav-link{% if here == 'admin_feedback' %} here{% endif %}" href="{{ url_for('admin_feedback') }}">Feedback{% if new_feedback %} <span class="count-dot">{{ new_feedback }}</span>{% endif %}</a>
+            <a class="nav-link pc-only{% if here == 'audit_log' %} here{% endif %}" href="{{ url_for('audit_log') }}">Audit log</a>
           {% endif %}
           {# PC notifications: the board moves its settings into this drop-down. #}
           <details class="menu bell-menu pc-only" id="bell-menu" hidden>
@@ -2513,6 +2589,7 @@ BASE_TEMPLATE = """
             </summary>
             <div class="menu-panel">
               <div class="menu-head"><strong>{{ user.display_name }}</strong><span>{{ {'dispatch': 'Dispatcher', 'depot': 'Depot access', 'driver': 'Driver', 'admin': 'Admin'}.get(user.role, user.role|title) }}</span></div>
+              {% if user.role in ['dispatch', 'admin'] %}<a class="phone-only" href="{{ url_for('audit_log') }}">Audit log</a>{% endif %}
               {% if user.role != 'admin' %}<a href="{{ url_for('send_feedback', **{'from': request.path}) }}">Send feedback</a>{% endif %}
               <a href="{{ url_for('change_password') }}">Change password</a>
               <button type="button" class="theme-toggle" id="theme-toggle">Dark theme <span class="switch" aria-hidden="true"></span></button>
@@ -3823,6 +3900,12 @@ def create_driver_request():
             json.dumps(details),
             now_iso(),
         ),
+        log=[audit_entry(
+            "in",
+            request_type["label"],
+            request_log_text(request_details_for_display(json.dumps(details), schema), supply_number, note),
+            {**profile, "id": NEW_ROW_ID},
+        )],
     )
 
     notify_dispatchers_of_request(request_id)
@@ -5352,10 +5435,7 @@ def save_dispatch_preferences():
 @app.route("/dispatch/request/<int:request_id>/reassign", methods=["POST"])
 @roles_required("dispatch", "admin")
 def reassign_request(request_id):
-    item = query_one(
-        "SELECT id, dispatcher_group_name FROM driver_requests WHERE id = ?",
-        (request_id,),
-    )
+    item = query_one("SELECT * FROM driver_requests WHERE id = ?", (request_id,))
     if not item:
         abort(404)
     group = query_one(
@@ -5365,11 +5445,18 @@ def reassign_request(request_id):
     if not group:
         flash("Choose a valid queue.")
         return redirect(request.referrer or url_for("dispatch_dashboard"))
+    moved = item["dispatcher_group_name"] != group["name"]
     execute(
         "UPDATE driver_requests SET dispatcher_group_name = ? WHERE id = ?",
         (group["name"], request_id),
+        log=[audit_entry(
+            "action",
+            "Moved to another region",
+            f"{item['request_type_label']}, from {item['dispatcher_group_name'] or 'Unassigned'} to {group['name']}",
+            item,
+        )] if moved else None,
     )
-    if item["dispatcher_group_name"] != group["name"]:
+    if moved:
         add_request_comment(
             request_id,
             f"Queue changed from {item['dispatcher_group_name'] or 'Unassigned'} to {group['name']}.",
@@ -5397,10 +5484,10 @@ def add_dispatch_note(request_id):
 @roles_required("dispatch", "admin")
 def delete_done_request(request_id):
     """Delete a request, whatever its status (it used to have to be Done first)."""
-    item = query_one("SELECT id, status FROM driver_requests WHERE id = ?", (request_id,))
+    item = query_one("SELECT * FROM driver_requests WHERE id = ?", (request_id,))
     if not item:
         abort(404)
-    execute("DELETE FROM driver_requests WHERE id = ?", (request_id,))
+    execute("DELETE FROM driver_requests WHERE id = ?", (request_id,), log=[deleted_request_entry(item)])
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
@@ -5416,12 +5503,17 @@ def bulk_delete_done_requests():
         flash("Select one or more requests to delete.")
         return redirect(request.referrer or url_for("dispatch_dashboard"))
     placeholders = ",".join("?" for _ in request_ids)
+    items = query_all(f"SELECT * FROM driver_requests WHERE id IN ({placeholders}) ORDER BY id", request_ids)
     # Any status can be deleted. execute() also clears the page cache.
-    execute(f"DELETE FROM driver_requests WHERE id IN ({placeholders})", request_ids)
+    execute(
+        f"DELETE FROM driver_requests WHERE id IN ({placeholders})",
+        request_ids,
+        log=[deleted_request_entry(item) for item in items],
+    )
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
 
-def add_request_comment(request_id, body, visible_to_driver=True):
+def add_request_comment(request_id, body, visible_to_driver=True, log=None):
     comment = body.strip()
     if not comment:
         return
@@ -5440,6 +5532,7 @@ def add_request_comment(request_id, body, visible_to_driver=True):
             1 if visible_to_driver else 0,
             now_iso(),
         ),
+        log=log,
     )
     if visible_to_driver:
         notify_driver_of_reply(request_id, comment)
@@ -5726,7 +5819,7 @@ def request_receipt_mode(request_id):
 @app.route("/dispatch/request/<int:request_id>/reset", methods=["POST"])
 @roles_required("dispatch", "admin")
 def reset_request(request_id):
-    item = query_one("SELECT status FROM driver_requests WHERE id = ?", (request_id,))
+    item = query_one("SELECT * FROM driver_requests WHERE id = ?", (request_id,))
     if not item:
         abort(404)
     execute(
@@ -5736,6 +5829,7 @@ def reset_request(request_id):
         WHERE id = ?
         """,
         (request_id,),
+        log=[audit_entry("action", "Put back to New", item["request_type_label"], item)] if item["status"] != "new" else None,
     )
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
@@ -5744,7 +5838,7 @@ def reset_request(request_id):
 @roles_required("dispatch", "admin")
 def restore_acknowledged(request_id):
     """Done -> back to Acknowledged (no message to the driver)."""
-    item = query_one("SELECT status FROM driver_requests WHERE id = ?", (request_id,))
+    item = query_one("SELECT * FROM driver_requests WHERE id = ?", (request_id,))
     if not item:
         abort(404)
     if item["status"] == "done":
@@ -5755,6 +5849,7 @@ def restore_acknowledged(request_id):
             WHERE id = ?
             """,
             (now_iso(), request_id),
+            log=[audit_entry("action", "Back to Acknowledged", item["request_type_label"], item)],
         )
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
@@ -5762,13 +5857,14 @@ def restore_acknowledged(request_id):
 @app.route("/dispatch/request/<int:request_id>/acknowledge", methods=["POST"])
 @roles_required("dispatch", "admin")
 def acknowledge_request(request_id):
-    item = query_one("SELECT status FROM driver_requests WHERE id = ?", (request_id,))
+    item = query_one("SELECT * FROM driver_requests WHERE id = ?", (request_id,))
     if not item:
         abort(404)
     receipt_mode = request_receipt_mode(request_id)
     if receipt_mode in {None, "none"}:
         flash("This request type does not send a driver acknowledgement.")
         return redirect(request.referrer or url_for("dispatch_dashboard"))
+    reply = request.form.get("comment", "Dispatch has acknowledged this request.").strip()
     if item["status"] == "new":
         execute(
             """
@@ -5777,10 +5873,13 @@ def acknowledge_request(request_id):
             WHERE id = ?
             """,
             (now_iso(), request_id),
+            # With a reply, the reply's own line below says it was acknowledged.
+            log=None if reply else [audit_entry("action", "Acknowledged, no reply sent", item["request_type_label"], item)],
         )
     add_request_comment(
         request_id,
-        request.form.get("comment", "Dispatch has acknowledged this request."),
+        reply,
+        log=[audit_entry("out", f"Reply to {item['request_type_label']} (acknowledged)", reply, item)],
     )
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
@@ -5788,10 +5887,13 @@ def acknowledge_request(request_id):
 @app.route("/dispatch/request/<int:request_id>/complete", methods=["POST"])
 @roles_required("dispatch", "admin")
 def complete_request(request_id):
-    item = query_one("SELECT status FROM driver_requests WHERE id = ?", (request_id,))
+    item = query_one("SELECT * FROM driver_requests WHERE id = ?", (request_id,))
     if not item:
         abort(404)
     receipt_mode = request_receipt_mode(request_id)
+    reply = ""
+    if receipt_mode == "ack_done":
+        reply = request.form.get("comment", "Dispatch has completed this request.").strip()
     execute(
         """
         UPDATE driver_requests
@@ -5801,11 +5903,14 @@ def complete_request(request_id):
         WHERE id = ?
         """,
         (now_iso(), now_iso(), request_id),
+        # With a reply, the reply's own line below says it was marked Done.
+        log=None if reply else [audit_entry("action", "Marked Done, no reply sent", item["request_type_label"], item)],
     )
-    if receipt_mode == "ack_done":
+    if reply:
         add_request_comment(
             request_id,
-            request.form.get("comment", "Dispatch has completed this request."),
+            reply,
+            log=[audit_entry("out", f"Reply to {item['request_type_label']} (done)", reply, item)],
         )
     return redirect(request.referrer or url_for("dispatch_dashboard"))
 
@@ -6037,7 +6142,11 @@ def dispatch_messages():
         return_to = safe_return_path(request.form.get("return_to")) or url_for("dispatch_messages")
         body = request.form.get("body", "").strip()
         driver = query_one(
-            "SELECT id, display_name, home_depot_id FROM users WHERE id = ? AND COALESCE(access_role, role) = 'driver' AND active = 1",
+            """
+            SELECT u.id, u.display_name, u.home_depot_id, d.name AS depot_name
+            FROM users u LEFT JOIN depots d ON d.id = u.home_depot_id
+            WHERE u.id = ? AND COALESCE(u.access_role, u.role) = 'driver' AND u.active = 1
+            """,
             (request.form.get("driver_user_id") or 0,),
         )
         if driver and scope is not None and driver["home_depot_id"] not in scope:
@@ -6058,6 +6167,12 @@ def dispatch_messages():
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (driver["id"], user["id"], user["display_name"], user["role"], body, request_id, now_iso()),
+                log=[audit_entry(
+                    "out",
+                    "Message",
+                    body,
+                    {"driver_name": driver["display_name"], "depot_name": driver["depot_name"], "id": request_id},
+                )],
             )
             notify_driver_of_message(driver["id"], message_id, body, user["role"])
             flash(f"Message sent to {driver['display_name']}. It stays on their screen until they tap Got it.")
@@ -6201,13 +6316,304 @@ def dispatch_drivers():
 @app.route("/driver/messages/<int:message_id>/ack", methods=["POST"])
 @roles_required("driver")
 def acknowledge_driver_message(message_id):
-    execute(
-        "UPDATE driver_messages SET acknowledged_at = ? WHERE id = ? AND driver_user_id = ? AND acknowledged_at IS NULL",
-        (now_iso(), message_id, current_user()["id"]),
+    user = current_user()
+    message = query_one(
+        "SELECT body, request_id FROM driver_messages WHERE id = ? AND driver_user_id = ? AND acknowledged_at IS NULL",
+        (message_id, user["id"]),
     )
+    if message:
+        profile = session.get("shift_profile") or {"driver_name": user["display_name"]}
+        execute(
+            "UPDATE driver_messages SET acknowledged_at = ? WHERE id = ? AND driver_user_id = ? AND acknowledged_at IS NULL",
+            (now_iso(), message_id, user["id"]),
+            log=[audit_entry("action", "Tapped Got it", message["body"], {**profile, "id": message["request_id"]})],
+        )
     if wants_json():
         return jsonify(ok=True)
     return redirect(url_for("driver_home"))
+
+
+# --- Audit log ------------------------------------------------------------------
+# A lasting record of messages in and out, and of who changed or deleted a request.
+# The app only ever adds lines to it. The one thing that removes them is their age
+# (30 days unless an admin changes it on the Audit log page).
+AUDIT_DAYS_DEFAULT = 30
+AUDIT_DAYS_MIN = 7
+AUDIT_DAYS_MAX = 730
+AUDIT_PAGE_SIZE = 100
+AUDIT_SHOW = [("all", "All"), ("in", "Incoming"), ("out", "Outgoing"), ("action", "Actions")]
+AUDIT_DAYS_SQL = "SELECT value FROM app_settings WHERE setting = 'audit_days'"
+AUDIT_COLUMNS = [
+    "created_at", "direction", "event", "actor_name", "actor_login", "actor_role",
+    "driver_name", "truck_number", "depot_name", "region_name", "request_id", "body",
+]
+AUDIT_SEARCH_COLUMNS = ["actor_name", "actor_login", "driver_name", "truck_number", "depot_name", "region_name", "event", "body"]
+NEW_ROW_ID = "new row"  # stands in for the id of the request being saved in the same step
+_audit_cleared = {}  # which database had its old lines cleared, and on what day
+
+
+def audit_entry(direction, event, body="", about=None):
+    """One line for the log. direction: "in" (from a driver), "out" (to a driver) or "action".
+
+    about: the request (or the driver's shift details) the line is about.
+    """
+    user = current_user()
+    about = dict(about) if about else {}
+    return {
+        "created_at": now_iso(),
+        "direction": direction,
+        "event": event,
+        "actor_name": user["display_name"],
+        "actor_login": user["username"],
+        "actor_role": user["role"],
+        "driver_name": about.get("driver_name") or "",
+        "truck_number": about.get("truck_number") or "",
+        "depot_name": about.get("depot_name") or "",
+        "region_name": about.get("dispatcher_group_name") or "",
+        "request_id": about.get("id"),
+        "body": (body or "").strip(),
+    }
+
+
+def request_log_text(details, supply_number, note):
+    """Everything the driver put in a request, as one piece of text."""
+    parts = [details_summary(details), f"Supply {supply_number}" if supply_number else "", note]
+    return "\n".join(part.strip() for part in parts if part and part.strip())
+
+
+def deleted_request_entry(row):
+    item = enrich_request_item(row)
+    sent = request_log_text(item["details"], item["supply_number"], item["note"])
+    return audit_entry(
+        "action",
+        "Deleted a request",
+        f"{item['request_type_label']}, sent {item['created_at']}" + (f"\n{sent}" if sent else ""),
+        row,
+    )
+
+
+def write_audit_entries(db, entries, new_row_id=None):
+    """Add lines using a connection that's already open; the caller saves (commits) them."""
+    for entry in entries:
+        values = [new_row_id if entry[name] == NEW_ROW_ID else entry[name] for name in AUDIT_COLUMNS]
+        db.execute(
+            f"INSERT INTO audit_log ({', '.join(AUDIT_COLUMNS)}) VALUES ({', '.join('?' for _ in AUDIT_COLUMNS)})",
+            values,
+        )
+    # Old lines are cleared once a day, along with a line that's being written anyway,
+    # so clearing never wakes the database by itself.
+    today = audit_cutoff(0)
+    if _audit_cleared.get(database_identity()) != today:
+        clear_old_audit_entries(db, clean_audit_days(db.execute(AUDIT_DAYS_SQL).fetchone()))
+        _audit_cleared[database_identity()] = today
+
+
+def clean_audit_days(row):
+    try:
+        days = int(row["value"])
+    except (TypeError, ValueError):
+        days = AUDIT_DAYS_DEFAULT
+    return min(max(days, AUDIT_DAYS_MIN), AUDIT_DAYS_MAX)
+
+
+def audit_days():
+    return clean_audit_days(query_one(AUDIT_DAYS_SQL))
+
+
+def utc_iso(value):
+    return value.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def audit_cutoff(days):
+    """Lines from before this are too old. It only moves once a day, so opening the
+    log again asks the same question and can be answered from memory."""
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return utc_iso(today - timedelta(days=days))
+
+
+def clear_old_audit_entries(db, days):
+    db.execute("DELETE FROM audit_log WHERE created_at < ?", (audit_cutoff(days),))
+
+
+def audit_day_range(day):
+    """A day picked on the page (portal time) as two stored times, or None."""
+    try:
+        start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=portal_timezone())
+        return utc_iso(start), utc_iso(start + timedelta(days=1))
+    except (ValueError, OverflowError):
+        return None
+
+
+def audit_rows(days, show="all", search="", day="", before=0):
+    """One page of the log, newest first, plus one extra line if there are more."""
+    where = ["created_at >= ?"]
+    params = [audit_cutoff(days)]
+    if show != "all":
+        where.append("direction = ?")
+        params.append(show)
+    if search:
+        pattern = "%" + re.sub(r"([!%_])", r"!\1", search) + "%"
+        matches = [f"{column} LIKE ? ESCAPE '!'" for column in AUDIT_SEARCH_COLUMNS]
+        params += [pattern] * len(matches)
+        number = search.lstrip("#")
+        if re.fullmatch(r"[0-9]{1,9}", number):
+            matches.append("request_id = ?")
+            params.append(int(number))
+        where.append("(" + " OR ".join(matches) + ")")
+    day_range = audit_day_range(day)
+    if day_range:
+        where.append("created_at >= ? AND created_at < ?")
+        params += day_range
+    if before:
+        where.append("id < ?")
+        params.append(before)
+    return rows_to_dicts(query_all(
+        f"SELECT * FROM audit_log WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT {AUDIT_PAGE_SIZE + 1}",
+        params,
+    ))
+
+
+def audit_day_label(value):
+    day = value.date()
+    today = datetime.now(portal_timezone()).date()
+    if day == today:
+        return "Today"
+    if day == today - timedelta(days=1):
+        return "Yesterday"
+    return f"{value:%A} {day.day} {value:%B %Y}"
+
+
+@app.route("/audit-log")
+@roles_required("dispatch", "admin")
+def audit_log():
+    show = request.args.get("show", "all")
+    if show not in dict(AUDIT_SHOW):
+        show = "all"
+    search = request.args.get("q", "").replace("\x00", "").strip()[:80]
+    day = request.args.get("day", "").strip()
+    if not audit_day_range(day):
+        day = ""
+    before = request.args.get("before", "")
+    before = int(before) if re.fullmatch(r"[0-9]{1,9}", before) else 0
+    days = audit_days()
+    rows = audit_rows(days, show, search, day, before)
+    older = rows[AUDIT_PAGE_SIZE - 1]["id"] if len(rows) > AUDIT_PAGE_SIZE else None
+    by_day = []
+    for row in rows[:AUDIT_PAGE_SIZE]:
+        when = parse_iso(row["created_at"]).astimezone(portal_timezone())
+        row["time"] = f"{when:%H:%M}"
+        by_driver = row["actor_role"] == "driver"
+        # Drivers type their own name for each shift, so show the account too if it differs.
+        row["who"] = (row["driver_name"] if by_driver else "") or row["actor_name"]
+        row["account"] = row["actor_name"] if row["who"] != row["actor_name"] else ""
+        row["about_driver"] = "" if by_driver or row["direction"] == "out" else row["driver_name"]
+        label = audit_day_label(when)
+        if not by_day or by_day[-1]["label"] != label:
+            by_day.append({"label": label, "rows": []})
+        by_day[-1]["rows"].append(row)
+    body = """
+    <section class="hero audit-hero">
+      <div>
+        <h1>Audit log</h1>
+        <p>Messages in and out, and who changed or deleted a request. Newest first.</p>
+      </div>
+    </section>
+    <section class="panel tight audit-tools">
+      <nav class="segmented" aria-label="What to show">
+        {% for key, label in choices %}<a class="{{ 'active' if key == show }}" href="{{ url_for('audit_log', show=key, q=search or None, day=day or None) }}">{{ label }}</a>{% endfor %}
+      </nav>
+      <form method="get">
+        <input type="hidden" name="show" value="{{ show }}">
+        <input type="search" name="q" value="{{ search }}" maxlength="80" placeholder="Name, truck, words or #number" aria-label="Search the log">
+        <input type="date" name="day" value="{{ day }}" aria-label="Only this day">
+        <button class="btn compact" type="submit">Find</button>
+        {% if search or day %}<a class="btn ghost compact" href="{{ url_for('audit_log', show=show) }}">Clear</a>{% endif %}
+      </form>
+    </section>
+    <section class="panel audit-panel">
+      {% for group in by_day %}
+        <h2 class="audit-day">{{ group.label }}</h2>
+        {% for item in group.rows %}
+          <article class="audit-row">
+            <span class="audit-time">{{ item.time }}</span>
+            <span class="audit-tag {{ item.direction }}">{{ {'in': 'In', 'out': 'Out'}.get(item.direction, 'Action') }}</span>
+            <div class="audit-main">
+              <div class="audit-who">
+                <strong title="Login: {{ item.actor_login }}">{{ item.who }}</strong>{% if item.account %} (account: {{ item.account }}){% endif %}{% if item.actor_role == 'depot' %} (Depot){% endif %}
+                {%- if item.direction == 'in' %} to Dispatch{% elif item.direction == 'out' %} to <strong>{{ item.driver_name or 'driver' }}</strong>{% endif %}
+              </div>
+              <div class="audit-text"><b>{{ item.event }}</b>{% if item.body %}: {{ item.body }}{% endif %}</div>
+              {% set facts = [] %}
+              {% if item.about_driver %}{% set _ = facts.append('Driver ' ~ item.about_driver) %}{% endif %}
+              {% if item.truck_number %}{% set _ = facts.append('Truck ' ~ item.truck_number) %}{% endif %}
+              {% if item.depot_name %}{% set _ = facts.append(item.depot_name) %}{% endif %}
+              {% if item.region_name and item.region_name != item.depot_name %}{% set _ = facts.append(item.region_name ~ ' region') %}{% endif %}
+              {% if item.request_id %}{% set _ = facts.append('Request #' ~ item.request_id) %}{% endif %}
+              {% if facts %}<div class="audit-facts">{{ facts|join(' · ') }}</div>{% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      {% else %}
+        <p class="audit-none">{% if search or day or show != 'all' or before %}Nothing found. Try <a href="{{ url_for('audit_log') }}">showing everything</a>.{% else %}Nothing yet. New messages and actions will show up here.{% endif %}</p>
+      {% endfor %}
+      {% if older or before %}
+        <div class="audit-pages">
+          {% if before %}<a class="btn ghost compact" href="{{ url_for('audit_log', show=show, q=search or None, day=day or None) }}">Back to newest</a>{% endif %}
+          {% if older %}<a class="btn ghost compact" href="{{ url_for('audit_log', show=show, q=search or None, day=day or None, before=older) }}">Older</a>{% endif %}
+        </div>
+      {% endif %}
+    </section>
+    <div class="audit-keep">
+      <span>Kept for <strong>{{ days }} days</strong>, then cleared automatically.</span>
+      {% if user.role == 'admin' %}
+        <details>
+          <summary>Change</summary>
+          <form method="post" action="{{ url_for('audit_log_keep') }}" onsubmit="return Number(this.days.value) >= {{ days }} || confirm('Anything older than ' + this.days.value + ' days will be deleted for good. Continue?');">
+            <label for="audit-days">Days to keep ({{ days_min }} to {{ days_max }})</label>
+            <input id="audit-days" name="days" type="number" inputmode="numeric" min="{{ days_min }}" max="{{ days_max }}" value="{{ days }}" required>
+            <button class="btn compact" type="submit">Save</button>
+          </form>
+        </details>
+      {% endif %}
+    </div>
+    """
+    return render_page(
+        "Audit log",
+        body,
+        by_day=by_day,
+        choices=AUDIT_SHOW,
+        show=show,
+        search=search,
+        day=day,
+        before=before,
+        older=older,
+        days=days,
+        days_min=AUDIT_DAYS_MIN,
+        days_max=AUDIT_DAYS_MAX,
+        user=current_user(),
+    )
+
+
+@app.route("/audit-log/keep", methods=["POST"])
+@roles_required("admin")
+def audit_log_keep():
+    """Admins choose how many days the log goes back. The change itself is logged."""
+    raw = request.form.get("days", "").strip()
+    days = int(raw) if re.fullmatch(r"[0-9]{1,4}", raw) else 0
+    if not AUDIT_DAYS_MIN <= days <= AUDIT_DAYS_MAX:
+        flash(f"Choose between {AUDIT_DAYS_MIN} and {AUDIT_DAYS_MAX} days.")
+        return redirect(url_for("audit_log"))
+    old = audit_days()
+    if days != old:
+        execute(
+            "INSERT INTO app_settings (setting, value) VALUES ('audit_days', ?) "
+            "ON CONFLICT (setting) DO UPDATE SET value = excluded.value",
+            (str(days),),
+            log=[audit_entry("action", "Changed how long the log is kept", f"From {old} days to {days} days")],
+        )
+        execute("DELETE FROM audit_log WHERE created_at < ?", (audit_cutoff(days),))
+    flash(f"The log now keeps {days} days.")
+    return redirect(url_for("audit_log"))
 
 
 FEEDBACK_KINDS = ["Something's broken", "Confusing", "Idea", "Other"]

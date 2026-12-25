@@ -1,5 +1,16 @@
 # Change log
 
+## Audit log
+
+- New **Audit log** page for dispatchers and admins: every message **in** (driver requests) and **out** (replies, and messages from Dispatch or a depot), with the time, who sent it, who it went to and the full wording. On a PC it's in the top bar. On a phone it's in the account menu.
+- It also lists **actions**: when a driver tapped **Got it**, and who marked a request Done, put it back, moved it to another region or deleted it.
+- The log is kept separately, so **deleting a request or a driver no longer loses what was said**. Nothing in it can be edited or deleted from the app.
+- Show **All / Incoming / Outgoing / Actions**, search by name, truck, words or request number, or pick a day.
+- Lines are kept for **30 days**, then cleared automatically. An admin can change that (7 to 730 days) at the bottom of the page, and the change is logged too.
+- Dispatchers' private notes, notices to users and feedback aren't included. The log starts empty: it doesn't include anything from before this update.
+- New `audit_log` table, created automatically. Old lines are cleared along with the next line written, so the log never wakes the database by itself.
+- Fixed: on phones, the account button was off the edge of the screen for admins. They now see just the logo, without the word "QuickDispatch".
+
 ## Driver screen: buttons first
 
 - The request buttons are now **at the top**, with no scrolling needed. On phones they're two per row.
