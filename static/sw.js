@@ -44,7 +44,7 @@ self.addEventListener("push", (event) => {
   } catch (_) {
     data = {body: event.data ? event.data.text() : ""};
   }
-  event.waitUntil(
+  event.waitUntil(Promise.all([
     self.registration.showNotification(data.title || "QuickDispatch", {
       body: data.body || "",
       icon: "/static/icons/icon-192.png",
@@ -52,8 +52,11 @@ self.addEventListener("push", (event) => {
       tag: data.tag,
       renotify: Boolean(data.tag),
       data: {url: data.url || "/"},
-    })
-  );
+    }),
+    // If the app is open, its screen fetches what's new straight away.
+    self.clients.matchAll({type: "window", includeUncontrolled: true})
+      .then((windows) => windows.forEach((win) => win.postMessage("refresh"))),
+  ]));
 });
 
 // Tapping a notification opens QuickDispatch (or brings it to the front) on the right page.

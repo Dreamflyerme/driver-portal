@@ -398,6 +398,64 @@ class PushNotificationTest(PortalTestCase):
         self.assertEqual(self.sent, [("https://push.example/driver", self.sent[0][1])])
         self.assertEqual(self.sent[0][1]["body"], "On it")
 
+    def add_driver(self, name, home):
+        user_id = portal.execute(
+            "INSERT INTO users (username, display_name, password_hash, role, active, created_at, home_depot_id) VALUES (?, ?, ?, 'driver', 1, ?, ?)",
+            (name, name, portal.generate_password_hash("driver-pass"), portal.now_iso(), self.depot[home]),
+        )
+        client = self.logged_in(name, "driver-pass")
+        self.device(client, f"https://push.example/{name}")
+        return user_id, client
+
+    def test_notices_go_to_the_drivers_they_are_for(self):
+        portal.DRIVER_SEEN.clear()
+        self.addCleanup(portal.DRIVER_SEEN.clear)
+        self.add_driver("rapa", "Te Rapa")
+        self.add_driver("waitoa", "Waitoa")
+        self.add_driver("kauri", "Kauri")
+        # Based at Kauri, but running from Te Rapa today.
+        _, visitor = self.add_driver("visitor", "Kauri")
+        visitor.post("/driver/profile", data={"driver_name": "V", "truck_number": "T1", "depot_id": self.depot["Te Rapa"]})
+        visitor.get("/driver")
+        dispatch = self.logged_in("demo_dispatch", "dispatch123")
+        self.device(dispatch, "https://push.example/dispatch")
+
+        def put_up(**form):
+            self.sent.clear()
+            return dispatch.post("/dispatch/notices?regions=all", data={"text": "Factory is full", **form}, follow_redirects=True).get_data(as_text=True)
+
+        page = put_up(depot=self.depot["Te Rapa"], notify="1")
+        self.assertEqual(self.endpoints(), ["https://push.example/rapa", "https://push.example/visitor"])
+        self.assertIn("Notification sent to 2 drivers.", page)
+        self.assertEqual((self.sent[0][1]["title"], self.sent[0][1]["body"], self.sent[0][1]["url"]), ("Notice from Dispatch", "Factory is full", "/driver"))
+        put_up(depot=self.depot["Kauri"], notify="1")
+        self.assertEqual(self.endpoints(), ["https://push.example/kauri"])  # the visitor isn't there today
+        put_up(region=self.group["Te Rapa"], notify="1")
+        self.assertEqual(self.endpoints(), ["https://push.example/" + name for name in ("rapa", "visitor", "waitoa")])
+        put_up(everyone="1", notify="1")
+        self.assertEqual(self.endpoints(), ["https://push.example/" + name for name in ("kauri", "rapa", "visitor", "waitoa")])
+        self.assertIn("None of those drivers have notifications turned on.", put_up(depot=self.depot["Darfield"], notify="1"))
+        self.assertEqual(self.sent, [])
+        # Once that shift is over, the visitor counts as Kauri again.
+        for seen in portal.DRIVER_SEEN.values():
+            seen["at"] -= portal.app.config["SHIFT_HOURS"] * 3600 + 60
+        put_up(depot=self.depot["Te Rapa"], notify="1")
+        self.assertEqual(self.endpoints(), ["https://push.example/rapa"])
+
+    def test_when_a_notice_sends_a_notification(self):
+        self.add_driver("rapa", "Te Rapa")
+        dispatch = self.logged_in("demo_dispatch", "dispatch123")
+        self.assertIn('name="notify" value="1" checked', dispatch.get("/dispatch/notices").get_data(as_text=True))
+        dispatch.post("/dispatch/notices?regions=all", data={"text": "Quiet one", "everyone": "1"})
+        self.assertEqual(self.sent, [])  # box not ticked
+        notice_id = portal.driver_notices()[0]["id"]
+        # Changing one doesn't notify again unless asked.
+        self.assertIn('name="notify" value="1" >', dispatch.get(f"/dispatch/notices?edit={notice_id}").get_data(as_text=True))
+        dispatch.post(f"/dispatch/notices/{notice_id}/down")
+        self.assertEqual(self.sent, [])
+        self.assertIn("Notification sent to 1 driver.", dispatch.post(f"/dispatch/notices/{notice_id}/up", follow_redirects=True).get_data(as_text=True))
+        self.assertEqual(self.endpoints(), ["https://push.example/rapa"])
+
     def test_logout_stops_notifications_on_that_device(self):
         driver = self.driver_sends("Clandeboye")
         self.device(driver, "https://push.example/driver")
@@ -1160,9 +1218,10 @@ class DriverNoticesTest(PortalTestCase):
         self.driver.post("/driver/profile", data={"driver_name": "Sam", "truck_number": "T42", "depot_id": self.depots[depot]})
         page = self.driver.get("/driver").get_data(as_text=True)
         checked = self.driver.get("/notice").get_json()["texts"]
+        self.assertEqual(self.driver.get("/api/driver/requests").get_json()["notices"], checked)  # the 5-second refresh
         for text in (self.FULL, self.ICE):
             self.assertEqual(f"<p>{text}</p>" in page, text in checked)
-        self.assertEqual('role="note" hidden' in page, not checked)
+        self.assertEqual('aria-live="polite" hidden' in page, not checked)
         return checked
 
     def act(self, action, text, client=None):

@@ -1,5 +1,13 @@
 # Change log
 
+## Notices arrive live, with a notification
+
+- Putting up a **Driver notice** now also sends a **notification** to the phones of the drivers it's for, if they've turned notifications on. The page says how many drivers it went to. Untick **Send a notification too** to put one up quietly.
+- **Show again** sends one as well. Changing a notice doesn't, unless you tick the box, so fixing a typo won't buzz every phone twice. Taking one down never does.
+- An open driver screen now shows a new, changed or taken-down notice **within about 5 seconds** (it was up to 30), without reloading, so nothing a driver is typing is lost. With notifications on, it's straight away. It uses the refresh the driver screen already makes, so there's no extra traffic.
+- When any notification arrives (a reply, message or notice), an open driver screen updates immediately.
+- The app notes when a phone was last sent a notification once a day at most, to go easy on the database.
+
 ## Driver notices, by region or depot
 
 - New **Driver notices** button on the Dispatch board. Dispatchers can put a message at the top of drivers' screens for **a whole region, single depots, or every driver**, so Te Rapa can see "Factory is full" while Kauri sees something else, or nothing.

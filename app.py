@@ -2654,7 +2654,7 @@ BASE_TEMPLATE = """
       </div>
     {% endif %}
     {% if user and user.role in ('driver', 'depot') %}
-      <div class="app-notice" id="app-notice" role="note" {% if not app_notices %}hidden{% endif %}>
+      <div class="app-notice" id="app-notice" role="note" aria-live="polite" {% if not app_notices %}hidden{% endif %}>
         <span class="app-notice-icon" aria-hidden="true">i</span>
         <div class="app-notice-text" id="app-notice-text">{% for text in app_notices %}<p>{{ text }}</p>{% endfor %}</div>
       </div>
@@ -2663,21 +2663,30 @@ BASE_TEMPLATE = """
         (function () {
           const box = document.getElementById("app-notice");
           const list = document.getElementById("app-notice-text");
+          let last = Date.now();
+          window.qdShowNotices = (texts) => {
+            last = Date.now();
+            const shown = [...list.children].map((line) => line.textContent);
+            if (JSON.stringify(shown) !== JSON.stringify(texts)) {
+              list.replaceChildren(...texts.map((text) => { const line = document.createElement("p"); line.textContent = text; return line; }));
+            }
+            box.hidden = !texts.length;
+          };
           async function check() {
             if (document.hidden) return;
+            // The driver screen's own refresh, every few seconds, brings the notices with it.
+            if (window.qdRefreshNow) { window.qdRefreshNow(); return; }
             try {
               const response = await fetch({{ url_for('current_notice')|tojson }}, {headers: {"X-Requested-With": "fetch", "Accept": "application/json"}});
               if (!response.ok) return;
-              const texts = (await response.json()).texts || [];
-              const shown = [...list.children].map((line) => line.textContent);
-              if (JSON.stringify(shown) !== JSON.stringify(texts)) {
-                list.replaceChildren(...texts.map((text) => { const line = document.createElement("p"); line.textContent = text; return line; }));
-              }
-              box.hidden = !texts.length;
+              window.qdShowNotices((await response.json()).texts || []);
             } catch (err) { /* offline: try again next time */ }
           }
-          setInterval(check, 30000);
-          document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
+          setInterval(() => { if (Date.now() - last > 25000) check(); }, 30000);
+          // Straight away when the app comes back to the front, or a notification arrives.
+          document.addEventListener("visibilitychange", check);
+          window.addEventListener("pageshow", (event) => { if (event.persisted) check(); });
+          if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (event) => { if (event.data === "refresh") check(); });
         })();
       </script>
     {% endif %}
@@ -2836,6 +2845,48 @@ def notice_where(notice, regions, depots, only_region=None):
     return ", ".join(names) or "Nobody (its depot was removed)"
 
 
+def notify_drivers_of_notice(notice):
+    """Send a notice to the phones of the drivers it's for. Returns what to tell the dispatcher."""
+    if not push_ready():
+        return ""
+    # Same rule as on screen: the depot they're running from this shift, else their home depot.
+    depot_ids = {depot["name"]: depot["id"] for depot in depot_options(active_only=False)}
+    regions = {depot["id"]: depot["group_id"] for depot in depot_options(active_only=False)}
+    this_shift = time.time() - app.config["SHIFT_HOURS"] * 3600
+    phones = []
+    for row in query_all(
+        """
+        SELECT s.*, u.home_depot_id
+        FROM push_subscriptions s
+        JOIN users u ON u.id = s.user_id
+        WHERE u.active = 1 AND COALESCE(u.access_role, u.role) = 'driver'
+        """
+    ):
+        seen = DRIVER_SEEN.get(row["user_id"]) or {}
+        running_from = depot_ids.get(seen.get("depot")) if seen.get("at", 0) >= this_shift else None
+        if notice_is_for(notice, {running_from or row["home_depot_id"]}, regions):
+            phones.append(row)
+    send_push(phones, {
+        "title": "Notice from Dispatch",
+        "body": notice["text"],
+        "url": url_for("driver_home"),
+        "tag": f"notice-{notice['id']}",
+    })
+    drivers = len({row["user_id"] for row in phones})
+    if not drivers:
+        return " None of those drivers have notifications turned on."
+    return f" Notification sent to {drivers} driver{'' if drivers == 1 else 's'}."
+
+
+def notice_is_for(notice, depot_ids, regions):
+    """Does a notice reach someone at these depots? regions: each depot's region."""
+    return bool(
+        notice["everyone"]
+        or depot_ids & set(notice["depots"])
+        or {regions.get(i) for i in depot_ids} & set(notice["regions"])
+    )
+
+
 def save_driver_notices(notices, log=None):
     keep = ("id", "text", "on", "everyone", "regions", "depots", "by", "at")
     taken_down = [notice["id"] for notice in notices if not notice["on"]]
@@ -2864,11 +2915,8 @@ def app_notices_for(user):
         mine = {(session.get("shift_profile") or {}).get("depot_id") or user["home_depot_id"]}
     else:
         mine = {row["depot_id"] for row in query_all("SELECT depot_id FROM user_depots WHERE user_id = ?", (user["id"],))}
-    my_regions = {depot["group_id"] for depot in depot_options(active_only=False) if depot["id"] in mine}
-    return [
-        notice["text"] for notice in showing
-        if notice["everyone"] or mine & set(notice["depots"]) or my_regions & set(notice["regions"])
-    ]
+    regions = {depot["id"]: depot["group_id"] for depot in depot_options(active_only=False)}
+    return [notice["text"] for notice in showing if notice_is_for(notice, mine, regions)]
 
 
 def render_page(title, body, **context):
@@ -3498,7 +3546,7 @@ def driver_home():
       <span id="dispatch-presence" class="presence-chip {{ 'on' if dispatch_online else 'off' }}">{{ 'Dispatch online' if dispatch_online else 'No dispatcher online - phone if urgent' }}</span>
     </section>
     <section class="push-card driver-push" id="driver-push" hidden>
-      <div class="push-text" id="driver-push-text"><strong>Get replies as notifications</strong>Know when dispatch acknowledges or completes your request, even with the app closed.</div>
+      <div class="push-text" id="driver-push-text"><strong>Get notifications</strong>See replies and notices from Dispatch, even with the app closed.</div>
       <button class="btn" type="button" id="driver-push-button">Turn on</button>
     </section>
     <script>
@@ -3601,6 +3649,7 @@ def driver_home():
           presence.className = "presence-chip " + (data.dispatch_online ? "on" : "off");
           presence.textContent = data.dispatch_online ? "Dispatch online" : "No dispatcher online - phone if urgent";
           document.getElementById("driver-earlier-count").textContent = `(${data.earlier_count + data.past_message_count})`;
+          window.qdShowNotices(data.notices);
         } catch (_) {}
       }
       async function deleteDriverRequest(requestId) {
@@ -3784,6 +3833,7 @@ def driver_home():
       flowBack.addEventListener("click", goBack);
       driverMainMenu.addEventListener("click", resetFlow);
       setInterval(refreshDriverRequests, 5000);
+      window.qdRefreshNow = refreshDriverRequests;
     </script>
     """
     return render_page(
@@ -4108,7 +4158,8 @@ def hide_driver_request(request_id):
 @app.route("/api/driver/requests")
 @roles_required("driver")
 def driver_requests_api():
-    user_id = current_user()["id"]
+    user = current_user()
+    user_id = user["id"]
     record_driver_seen(user_id)
     requests = driver_request_rows(user_id)
     top = [item for item in requests if item["on_top"]]
@@ -4124,6 +4175,7 @@ def driver_requests_api():
         "earlier_count": len(earlier),
         "past_messages_html": render_template_string("{% include 'driver_past_message_items' %}", past_messages=past_messages),
         "past_message_count": len(past_messages),
+        "notices": app_notices_for(user),
         "dispatch_online": dispatch_online_for_depot((session.get("shift_profile") or {}).get("depot_id")),
     })
     response.headers["Cache-Control"] = "no-store"
@@ -5720,7 +5772,8 @@ def add_request_comment(request_id, body, visible_to_driver=True, log=None):
 # Push notifications
 #
 # Phones and PCs that switch notifications on register a "subscription" with
-# the server. Drivers are notified when dispatch replies to them. Dispatchers
+# the server. Drivers are notified when dispatch replies to them or puts up a
+# notice for their depot. Dispatchers
 # are notified about new requests only for the regions they confirmed they are
 # covering, and only until that choice expires (DESK_HOURS).
 # ---------------------------------------------------------------------------
@@ -5774,7 +5827,9 @@ def deliver_push(subscription, payload):
             headers={"Urgency": "high"},
             timeout=10,
         )
-        execute("UPDATE push_subscriptions SET last_used_at = ? WHERE id = ?", (now_iso(), subscription["id"]))
+        # Note it once a day at most: a notice can go to a lot of phones at once.
+        if (subscription.get("last_used_at") or "")[:10] != now_iso()[:10]:
+            execute("UPDATE push_subscriptions SET last_used_at = ? WHERE id = ?", (now_iso(), subscription["id"]))
     except WebPushException as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status in (404, 410):  # the phone/browser unsubscribed or was reset
@@ -5785,8 +5840,12 @@ def deliver_push(subscription, payload):
         print(f"Push failed: {exc}", file=sys.stderr, flush=True)
 
 
+def push_ready():
+    return push_enabled() or bool(app.config.get("PUSH_SENDER"))
+
+
 def send_push(subscriptions, payload):
-    if not push_enabled() and not app.config.get("PUSH_SENDER"):
+    if not push_ready():
         return
     for subscription in subscriptions:
         sub = dict(subscription)
@@ -6509,7 +6568,8 @@ def dispatch_notices():
             notice = describe_notices([{**form, "id": notice_id, "on": True, "by": user["display_name"], "at": now_iso()}])[0]
             others = [n for n in notices if n["id"] != notice_id]
             save_driver_notices([notice, *others], log=notice_log("out", "Notice", notice))
-            flash(f"Showing to: {notice['where']}. It stays up until you take it down.")
+            told = notify_drivers_of_notice(notice) if request.form.get("notify") else ""
+            flash(f"Showing to: {notice['where']}. It stays up until you take it down.{told}")
             return redirect(region_scope(user, "dispatch_notices")["here_url"])
     # The regions on the board, plus any others the notice being changed is already for.
     shown = [
@@ -6579,6 +6639,7 @@ def dispatch_notices():
             {% endfor %}
             </div>
           </div>
+          {% if push_on %}<label class="switch-row"><input type="checkbox" name="notify" value="1" {% if notify %}checked{% endif %}> <span><strong>Send a notification too</strong><small>To those drivers' phones, if they've turned notifications on.</small></span></label>{% endif %}
           <p class="notice-will" id="notice-will" role="status">{{ problem }}</p>
           <div class="notice-actions">
             <button class="btn" type="submit">{{ 'Save and show' if editing else 'Show to drivers' }}</button>
@@ -6641,6 +6702,9 @@ def dispatch_notices():
         editing=editing,
         form=form,
         problem=problem,
+        push_on=push_ready(),
+        # Ticked for a new notice. Not when changing one, so fixing a typo doesn't buzz every phone again.
+        notify=bool(request.form.get("notify")) if request.method == "POST" else not editing,
         shown=shown,
         here=here,
         max_length=max_length,
@@ -6667,7 +6731,7 @@ def dispatch_notice_action(notice_id, action):
     elif action == "up" and not notice["on"]:
         notice = {**notice, "on": True, "by": current_user()["display_name"], "at": now_iso()}
         save_driver_notices([notice, *others], log=notice_log("out", "Notice", notice))
-        flash(f"Showing to: {notice['where']}. It stays up until you take it down.")
+        flash(f"Showing to: {notice['where']}. It stays up until you take it down.{notify_drivers_of_notice(notice)}")
     return redirect(safe_return_path(request.form.get("return_to")) or url_for("dispatch_notices"))
 
 
@@ -7644,7 +7708,9 @@ def current_notice():
     """Open pages check this every 30 seconds so a new notice shows without a reload."""
     texts = app_notices_for(current_user())
     # "text" is for pages that were already open when the app was updated.
-    return jsonify(texts=texts, text="\n\n".join(texts) or None)
+    response = jsonify(texts=texts, text="\n\n".join(texts) or None)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/admin/notice", methods=["POST"])
