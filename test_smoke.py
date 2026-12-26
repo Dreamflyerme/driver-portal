@@ -176,7 +176,7 @@ class DriverPortalSmokeTest(PortalTestCase):
         self.client.get("/logout")
 
         self.first_login("dispatch1", "pass123")
-        dispatch_page = self.client.get("/dispatch")
+        dispatch_page = self.client.get("/dispatch?regions=all")
         dispatch_html = dispatch_page.data.decode()
         self.assertIn("<th>Supply No</th>", dispatch_html)
         self.assertIn("<strong>SUP-12345</strong>", dispatch_html)
@@ -224,7 +224,7 @@ class DriverPortalSmokeTest(PortalTestCase):
         completed = portal.query_one("SELECT status FROM driver_requests WHERE id = ?", (request_row["id"],))
         self.assertEqual(completed["status"], "done")
         # Done can go back to Acknowledged (not only to New).
-        self.assertIn('title="Back to Acknowledged"', self.client.get("/dispatch?view=full").get_data(as_text=True))
+        self.assertIn('title="Back to Acknowledged"', self.client.get("/dispatch?view=full&regions=all").get_data(as_text=True))
         self.client.post(f"/dispatch/request/{request_row['id']}/restore-acknowledged")
         restored = portal.query_one("SELECT status, completed_at FROM driver_requests WHERE id = ?", (request_row["id"],))
         self.assertEqual(restored["status"], "acknowledged")
@@ -294,7 +294,7 @@ class PhoneAppTest(PortalTestCase):
         self.client.post("/driver/request", data={"request_type_id": req_type["id"]}, headers={"X-Requested-With": "fetch"})
         self.client.get("/logout")
         self.client.post("/login", data={"username": "admin", "password": "admin123"})
-        board = self.client.get("/dispatch?view=full").data
+        board = self.client.get("/dispatch?view=full&regions=all").data
         self.assertIn(b'class="row-more"', board)
         self.assertIn(b'id="queue-menu-note"', board)
         self.assertIn(b'id="dispatch-filters"', board)
@@ -553,7 +553,7 @@ class PushNotificationTest(PortalTestCase):
         one = self.logged_in("demo_dispatch", "dispatch123")
         self.assertIn(b"Start dispatching", one.get("/dispatch/start").data)
         one.post("/dispatch/start", data={"group_id": [self.group["Darfield"]]})
-        board = one.get("/dispatch").data
+        board = one.get("/dispatch?regions=all").data
         self.assertIn(b"On duty: Darfield", board)
 
     def test_start_remembers_last_regions_after_off_duty(self):
@@ -628,7 +628,7 @@ class PcPageAlertsTest(PortalTestCase):
         backup = dispatch.get("/dispatch", query_string=[("pc_check", "1"), ("group_id", self.group["Clandeboye"])], headers={"X-Requested-With": "dispatch-refresh"})
         self.assertTrue(backup.content_type.startswith("text/html"))
         self.assertTrue(__import__("json").loads(backup.get_data(as_text=True))["requests"])
-        page = dispatch.get("/dispatch").get_data(as_text=True)
+        page = dispatch.get("/dispatch?regions=all").get_data(as_text=True)
         self.assertIn("qdPcAlertData", page)
         self.assertNotIn("/dispatch/alerts?", page)
         driver = portal.app.test_client()
@@ -639,7 +639,7 @@ class PcPageAlertsTest(PortalTestCase):
         dispatch = portal.app.test_client()
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
         self.send("Clandeboye")
-        page = dispatch.get("/dispatch").get_data(as_text=True)
+        page = dispatch.get("/dispatch?regions=all").get_data(as_text=True)
         self.assertNotIn('id="pc-alert-data"', page)  # nothing extra until PC pop-ups are on
         dispatch.set_cookie("qd_pc_regions", str(self.group["Clandeboye"]))
         refreshed = dispatch.get("/dispatch", headers={"X-Requested-With": "dispatch-refresh"}).get_data(as_text=True)
@@ -649,7 +649,7 @@ class PcPageAlertsTest(PortalTestCase):
     def test_any_request_can_be_deleted_and_top_bar_is_tidy(self):
         dispatch = portal.app.test_client()
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
-        page = dispatch.get("/dispatch").get_data(as_text=True)
+        page = dispatch.get("/dispatch?regions=all").get_data(as_text=True)
         self.assertIn('class="menu account-menu"', page)
         self.assertIn('id="theme-toggle"', page)
         self.assertIn('id="bell-menu"', page)
@@ -665,7 +665,7 @@ class PcPageAlertsTest(PortalTestCase):
     def test_board_has_tab_badge_and_pause_warning(self):
         dispatch = portal.app.test_client()
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
-        page = dispatch.get("/dispatch").get_data(as_text=True)
+        page = dispatch.get("/dispatch?regions=all").get_data(as_text=True)
         self.assertIn('id="pc-push-warn"', page)
         self.assertIn("Always keep these sites active", page)
         self.assertIn("function setBadge", page)
@@ -706,7 +706,7 @@ class PcPageAlertsTest(PortalTestCase):
         portal.app.config["VAPID_PUBLIC_KEY"] = ""
         dispatch = portal.app.test_client()
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
-        page = dispatch.get("/dispatch").get_data(as_text=True)
+        page = dispatch.get("/dispatch?regions=all").get_data(as_text=True)
         self.assertIn('id="pc-push"', page)
         self.assertIn("qdPcAlertData", page)
 
@@ -790,7 +790,7 @@ class DriverMessagesTest(PortalTestCase):
         driver = self.ready_driver()
         rt = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
         driver.post("/driver/request", data={"request_type_id": rt["id"]}, headers={"X-Requested-With": "fetch"})
-        board = self.client_for("demo_dispatch", "dispatch123").get("/dispatch").get_data(as_text=True)
+        board = self.client_for("demo_dispatch", "dispatch123").get("/dispatch?regions=all").get_data(as_text=True)
         self.assertIn('id="queue-menu-message"', board)
         self.assertIn(f'data-driver-id="{self.driver_id}"', board)
         self.assertIn('href="/dispatch/messages"', board)
@@ -899,18 +899,18 @@ class PresenceTest(PortalTestCase):
         rt = portal.query_one("SELECT id FROM request_types WHERE label = 'Call Me Back'")
         self.driver.post("/driver/request", data={"request_type_id": rt["id"]}, headers={"X-Requested-With": "fetch"})
         portal.DRIVER_SEEN.clear()
-        board = self.dispatch.get("/dispatch").get_data(as_text=True)
+        board = self.dispatch.get("/dispatch?regions=all").get_data(as_text=True)
         self.assertIn('class="reach-dot off"', board)
         self.driver.post("/push/subscribe", json={"subscription": {"endpoint": "https://push.example/d", "keys": {"p256dh": "p", "auth": "a"}}, "device_kind": "phone"})
-        self.assertIn('class="reach-dot push"', self.dispatch.get("/dispatch").get_data(as_text=True))
+        self.assertIn('class="reach-dot push"', self.dispatch.get("/dispatch?regions=all").get_data(as_text=True))
         self.driver.get("/api/driver/requests")
-        board = self.dispatch.get("/dispatch").get_data(as_text=True)
+        board = self.dispatch.get("/dispatch?regions=all").get_data(as_text=True)
         self.assertIn('class="reach-dot app"', board)
         self.assertIn("App open now", board)
         page = self.dispatch.get("/dispatch/messages").get_data(as_text=True)
         self.assertIn('data-reach="app"', page)
         self.assertIn("Truck T42", page)
-        self.assertIn("Drivers on now: 1", self.dispatch.get("/dispatch").get_data(as_text=True))
+        self.assertIn("Drivers on now: 1", self.dispatch.get("/dispatch?regions=all").get_data(as_text=True))
         roster = self.dispatch.get("/dispatch/drivers").get_data(as_text=True)
         on_now = roster.split("On the app now")[1].split("Will get a notification")[0]
         self.assertIn("Demo Driver", on_now)
@@ -1023,7 +1023,7 @@ class BoardRefreshDataTest(PortalTestCase):
         changed = dispatch.get("/dispatch", headers={**headers, "If-None-Match": etag})
         self.assertEqual(changed.status_code, 200)
         self.assertIn(b"Call Me Back", changed.data)
-        self.assertEqual(dispatch.get("/dispatch").status_code, 200)
+        self.assertEqual(dispatch.get("/dispatch?regions=all").status_code, 200)
 
 
 class DispatchBoardTidyTest(PortalTestCase):
@@ -1041,7 +1041,7 @@ class DispatchBoardTidyTest(PortalTestCase):
 
         dispatch = portal.app.test_client()
         dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
-        board = dispatch.get("/dispatch").get_data(as_text=True)
+        board = dispatch.get("/dispatch?regions=all").get_data(as_text=True)
         self.assertIn("Showing: <strong>everything</strong>", board)
         self.assertIn('class="cell-clip"', board)
         self.assertIn(long_note.strip(), board)
@@ -1352,7 +1352,7 @@ class DriverNoticesTest(PortalTestCase):
         gate = self.client_for("gate", "gate-pass-1")
         self.assertEqual(gate.get("/notice").get_json()["texts"], [self.FULL])
         self.assertEqual(self.dispatch.get("/notice").get_json()["texts"], [])
-        self.assertNotIn('id="app-notice"', self.dispatch.get("/dispatch").get_data(as_text=True))
+        self.assertNotIn('id="app-notice"', self.dispatch.get("/dispatch?regions=all").get_data(as_text=True))
 
     def test_only_dispatch_and_admins_can_use_it(self):
         self.put_up(self.FULL, client=self.driver, everyone="1")
@@ -1658,7 +1658,7 @@ class AuditLogTest(PortalTestCase):
             self.assertEqual(client.post("/audit-log/keep", data={"days": "7"}).status_code, 403)
         self.assertEqual(portal.app.test_client().get("/audit-log").status_code, 302)
         self.assertNotIn("/audit-log", self.driver.get("/driver").get_data(as_text=True))
-        self.assertIn('href="/audit-log"', self.dispatch.get("/dispatch").get_data(as_text=True))
+        self.assertIn('href="/audit-log"', self.dispatch.get("/dispatch?regions=all").get_data(as_text=True))
         self.assertIn("/audit-log/keep", self.page(client=self.admin))
         self.assertNotIn("/audit-log/keep", self.page())  # dispatchers can look but not change it
         self.assertEqual(self.dispatch.post("/audit-log/keep", data={"days": "7"}).status_code, 403)
@@ -1979,7 +1979,7 @@ class TypedTextIsSafeTest(PortalTestCase):
         pages = {
             "messages": dispatch.get("/dispatch/messages").get_data(as_text=True),
             "drivers": dispatch.get("/dispatch/drivers").get_data(as_text=True),
-            "board": dispatch.get("/dispatch").get_data(as_text=True),
+            "board": dispatch.get("/dispatch?regions=all").get_data(as_text=True),
             "log": dispatch.get("/audit-log").get_data(as_text=True),
             "admin": admin.get("/admin").get_data(as_text=True),
             "driver": driver.get("/driver").get_data(as_text=True),
@@ -2008,16 +2008,14 @@ class BoardKeepsRegionsTest(PortalTestCase):
 
     def showing(self, client, path="/dispatch", **kwargs):
         """The regions a board shows (empty = everything), and its page."""
-        page = client.get(path, follow_redirects=True, **kwargs).get_data(as_text=True)
+        response = client.get(path, follow_redirects=True, **kwargs)
+        page, self.address = response.get_data(as_text=True), response.request.full_path
         by_id = {str(i): name for name, i in self.groups.items()}
         filters = page.split('id="desk-profile-select"')[1].split("Filter</button>")[0]
         return {by_id[part.split('value="')[1].split('"')[0]] for part in filters.split('name="group_id"')[1:] if "checked>" in part}, page
 
     def pick(self, client, *names):
         return self.showing(client, "/dispatch?" + "&".join(f"group_id={self.groups[n]}" for n in names))[0]
-
-    def address(self, page):
-        return json.loads(page.split('history.replaceState(history.state, "", ')[1].split(");")[0])
 
     def set_desk(self, desk):
         self.admin.post(f"/admin/users/{self.admin_id}/update", data={"username": "admin", "display_name": "Boss", "role": "admin", "default_desk_profile_id": desk})
@@ -2053,9 +2051,10 @@ class BoardKeepsRegionsTest(PortalTestCase):
 
     def test_two_open_boards_do_not_change_each_other(self):
         self.pick(self.dispatch, "Clandeboye")
-        first = self.address(self.showing(self.dispatch)[1])
-        everything = self.address(self.showing(self.dispatch, "/dispatch?regions=all&view=full&search=a%26b")[1])
-        self.assertIn("search=a%26b", everything)
+        self.showing(self.dispatch)
+        first = self.address
+        self.showing(self.dispatch, "/dispatch?regions=all&view=full")
+        everything = self.address
         self.pick(self.dispatch, "Te Rapa")
         refresh = {"X-Requested-With": "dispatch-refresh"}
         self.assertEqual(self.showing(self.dispatch, first, headers=refresh)[0], {"Clandeboye"})
@@ -2063,6 +2062,23 @@ class BoardKeepsRegionsTest(PortalTestCase):
         self.assertEqual(self.showing(self.dispatch)[0], {"Te Rapa"})
         messages = self.dispatch.get(f"/dispatch/messages?group_id={self.groups['Clandeboye']}").get_data(as_text=True)
         self.assertIn(f'href="/dispatch?group_id={self.groups["Clandeboye"]}">Back to board', messages)
+
+    def test_the_board_opens_at_the_address_it_refreshes(self):
+        """Some work PCs block page scripts from asking for any address but the one that was opened."""
+        self.pick(self.dispatch, "Clandeboye")
+        response = self.dispatch.get("/dispatch?view=full&status=new&search=a%26b&_external=1")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], f"/dispatch?view=full&status=new&search=a%26b&group_id={self.groups['Clandeboye']}")
+        response = self.dispatch.get(response.headers["Location"])
+        self.assertEqual(response.status_code, 200)
+        page = response.get_data(as_text=True)
+        self.assertIn("await fetch(window.location.href, options)", page)
+        for changes_the_address in ("replaceState", "pushState"):
+            self.assertNotIn(changes_the_address, page)
+        refresh = {"X-Requested-With": "dispatch-refresh"}
+        self.assertEqual(self.dispatch.get("/dispatch", headers=refresh).status_code, 200)  # boards opened before this
+        self.dispatch.get("/logout")
+        self.assertEqual(self.dispatch.get("/dispatch?regions=all", headers=refresh).headers["Location"], "/login")
 
     def test_an_admin_can_have_a_usual_desk(self):
         self.assertIn('data-for-role="dispatch admin"', self.admin.get("/admin").get_data(as_text=True))
@@ -2124,7 +2140,7 @@ class NotifyRegionsTest(PortalTestCase):
         self.dispatch.post("/login", data={"username": "demo_dispatch", "password": "dispatch123"})
 
     def ticked(self, **query):
-        page = self.dispatch.get("/dispatch", query_string=query).get_data(as_text=True)
+        page = self.dispatch.get("/dispatch", query_string=query, follow_redirects=True).get_data(as_text=True)
         box = page.split('id="pc-push-regions"')[1].split('id="pc-push-sound"')[0]
         names = {part.split('data-name="')[1].split('"')[0] for part in box.split("<label")[1:-1] if " checked>" in part}
         return page, names

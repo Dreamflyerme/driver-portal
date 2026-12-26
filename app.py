@@ -1690,6 +1690,10 @@ BASE_TEMPLATE = """
       font-size: 12px;
       font-weight: 900;
     }
+    .live-indicator.wait { background:#fffbeb; color:#92400e; border-color:#fcd34d; }
+    .live-indicator.bad { background:#fef2f2; color:#b91c1c; border-color:#fca5a5; }
+    .board-alert { display:flex; align-items:center; justify-content:space-between; gap:8px 14px; flex-wrap:wrap; background:#fef2f2; border:1px solid #fca5a5; color:#7f1d1d; border-radius:12px; padding:9px 12px; margin:0 0 10px; }
+    .board-alert[hidden] { display:none; }
     .queue-pill {
       display: inline-flex;
       align-items: center;
@@ -2463,6 +2467,9 @@ BASE_TEMPLATE = """
   html[data-theme=dark] .dispatch-table .row-acknowledged{background:#3a3018}
   html[data-theme=dark] .dispatch-table .row-done{background:#17362a}
   html[data-theme=dark] .live-indicator{background:#14302a;border:1px solid #1f5a44}
+  html[data-theme=dark] .live-indicator.wait{background:#33270f;color:#fcd34d;border-color:#6b5416}
+  html[data-theme=dark] .live-indicator.bad{background:#3b1518;color:#fca5a5;border-color:#7f1d1d}
+  html[data-theme=dark] .board-alert{background:#3b1518;border-color:#7f1d1d;color:#fecaca}
   html[data-theme=dark] .queue-pill{background:#1c3557;color:#93c5fd}
   html[data-theme=dark] .context-menu{background:#1b2433}
   html[data-theme=dark] .modal{background:#1b2433}
@@ -4288,18 +4295,19 @@ def board_region_ids(user):
 
 
 def requested_board_regions(user):
-    """The regions to open the board with: the ones the address asks for, else as they left it."""
+    """The regions to open the board with, and whether the address already says so.
+    If it doesn't, the board opens as they left it."""
     named = valid_group_ids(request.args.getlist("group_id"))
     if named:
-        return named
+        return named, True
     desk_id = request.args.get("profile_id")
     if desk_id:
-        return next((valid_group_ids(p["group_ids"]) for p in desk_profile_options() if str(p["id"]) == desk_id), [])
+        return next((valid_group_ids(p["group_ids"]) for p in desk_profile_options() if str(p["id"]) == desk_id), []), True
     if desk_id == "" or request.args.get("regions") == "all":
-        return []  # they asked for everything
+        return [], True  # they asked for everything
     ids = board_region_ids(user)
     # A notification they tapped may be for a region the board wasn't showing.
-    return valid_group_ids([*ids, request.args.get("also", "")]) if ids else []
+    return (valid_group_ids([*ids, request.args.get("also", "")]) if ids else []), False
 
 
 def board_url(group_ids, **filters):
@@ -4561,7 +4569,12 @@ def dispatch_dashboard():
     pc_alert_groups = pc_alert_cookie_groups()
     user = current_user()
     desk = active_desk()
-    selected_group_ids = requested_board_regions(user)
+    selected_group_ids, in_address = requested_board_regions(user)
+    if not in_address and request.headers.get("X-Requested-With") != "dispatch-refresh":
+        # Open the board at its full address. Its own refresh must ask for the very address the
+        # page was opened with (some work PCs block any other), so scripts must not change it later.
+        kept = {name: request.args.get(name) for name in ("view", "status", "depot_id", "search")}
+        return redirect(board_url(selected_group_ids, **kept))
     selected_group_names = [group["name"] for group in group_options() if group["id"] in selected_group_ids]
     # Show the desk's name in the filters when the board matches one.
     matching_desks = [
@@ -4945,6 +4958,12 @@ def dispatch_dashboard():
           if (!element) return null;
           try { return JSON.parse(element.textContent); } catch (_) { return null; }
         }
+        // Called when the board can't update: say so, because no request pop-ups can arrive.
+        window.qdBoardTrouble = (title, body) => {
+          const current = settings();
+          if (current && supported() && Notification.permission === "granted") popUp({id: "trouble", title: title, body: body}, current);
+        };
+        window.qdUnread = () => unread;
         // Called by the board refresh with the new page (or null when nothing changed).
         window.qdPcAlertData = (doc) => {
           if (doc) latest = readData(doc);
@@ -5111,14 +5130,16 @@ def dispatch_dashboard():
         render();
         syncCookie();
         latest = readData(document);
+        // If the board reloaded itself, keep the count of new requests and the sound going.
+        unread = Number(sessionStorage.getItem("qd-board-reloaded")) || 0;
+        if (unread) showCount();
+        if (sessionStorage.getItem("qd-board-reloaded") && (settings() || {}).sound) unlockSound();
         if (settings()) log("Board opened (notifications version 6: using the board refresh)");
         deliver(latest);
         check();
       })();
     </script>
     <script>
-      // Put the regions in this page's address, so its refresh always asks for the same ones.
-      history.replaceState(history.state, "", {{ here_url|tojson }});
       // Phones must confirm their regions before using the board.
       if (QD.isPhone && !{{ 'true' if desk else 'false' }}) window.location.replace("{{ url_for('dispatch_start') }}");
     </script>
@@ -5199,6 +5220,10 @@ def dispatch_dashboard():
       </form>
     </section>
     <div id="cell-pop" class="cell-pop" hidden></div>
+    <div class="board-alert" id="board-alert" role="alert" hidden>
+      <span><strong id="board-alert-title"></strong> <span id="board-alert-text"></span></span>
+      <button class="btn red compact" type="button" id="board-alert-button">Reload now</button>
+    </div>
     <section id="dispatch-board">
       {% if access_requests %}
         <div class="access-strip">
@@ -5276,7 +5301,6 @@ def dispatch_dashboard():
     <script>
       // On a phone, start with the filters folded away so the requests come first.
       if (window.matchMedia("(max-width: 820px)").matches) document.getElementById("dispatch-filters").open = false;
-      let dispatchRefreshBusy = false;
       let lastBoardHtml = document.getElementById("dispatch-board").innerHTML;
       let lastBoardEtag = "";
       const queueMenu = document.getElementById("queue-menu");
@@ -5305,9 +5329,6 @@ def dispatch_dashboard():
       function closeMessageModal() {
         messageModal.style.display = "none";
       }
-      function dispatchOverlayOpen() {
-        return queueMenu.style.display === "block" || noteModal.style.display === "flex" || messageModal.style.display === "flex" || document.body.classList.contains("multi-select-active");
-      }
       function selectedDoneCount() {
         return document.querySelectorAll(".done-select:checked").length;
       }
@@ -5327,6 +5348,7 @@ def dispatch_dashboard():
           document.querySelectorAll(".done-select").forEach((input) => {
             input.checked = false;
           });
+          if (pendingBoard !== null) { showBoard(pendingBoard); showBoardState(); }
         }
         updateBulkDeleteButton();
       }
@@ -5427,48 +5449,150 @@ def dispatch_dashboard():
           if (event.target.name === "group_id") deskProfileSelect.value = "";
         });
       }
-      let lastHiddenRefresh = 0;
+      // --- Keeping the board up to date ---
+      // The check asks for exactly the address this page was opened with. Some work PCs block
+      // page scripts from asking for any other, so don't change the address after loading.
+      const CHECK_LIMIT = 15000;  // give up on a check that gets no answer
+      const RELOADED = "qd-board-reloaded";
+      const reloadedItself = !!sessionStorage.getItem(RELOADED);
+      const boardCheck = { run: 0, started: 0, abort: null };
+      const boardTrouble = { since: 0, kind: "", told: false, reloading: false, probed: 0 };
+      let lastHiddenRefresh = 0, lastUpdate = new Date(), pendingBoard = null;
+      const clockTime = (date) => date.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+      function selecting() { return document.body.classList.contains("multi-select-active"); }
+
+      function showBoardState() {
+        const status = document.getElementById("dispatch-live-status");
+        const alertBox = document.getElementById("board-alert");
+        const failing = boardTrouble.since ? Date.now() - boardTrouble.since : 0;
+        const loggedOut = boardTrouble.kind === "login";
+        const bad = boardTrouble.since && (loggedOut || failing > 40000);
+        const waiting = !bad && (failing > 5000 || pendingBoard !== null);
+        status.className = "live-indicator" + (bad ? " bad" : waiting ? " wait" : "");
+        status.textContent = bad ? "Not updating" : failing > 5000 ? "Reconnecting…" : pendingBoard !== null ? "Paused while selecting" : "Live · " + clockTime(lastUpdate);
+        alertBox.hidden = !bad;
+        if (!bad) return;
+        document.getElementById("board-alert-title").textContent = loggedOut ? "You've been logged out." : "This board isn't updating.";
+        document.getElementById("board-alert-text").textContent = (loggedOut ? "New requests won't show until you log in again." : "New requests won't show until it reconnects. It keeps trying by itself.") + " Last update " + clockTime(lastUpdate) + ".";
+        document.getElementById("board-alert-button").textContent = loggedOut ? "Log in" : "Reload now";
+      }
+      document.getElementById("board-alert-button").addEventListener("click", () => {
+        if (boardTrouble.kind === "login") window.location.href = "{{ url_for('login') }}"; else window.location.reload();
+      });
+      function boardIsLive() {
+        lastUpdate = new Date();
+        boardTrouble.since = 0; boardTrouble.kind = ""; boardTrouble.told = false;
+        sessionStorage.removeItem(RELOADED);
+        showBoardState();
+      }
+      function boardFailed(kind, since) {
+        if (!boardTrouble.since) boardTrouble.since = since;
+        boardTrouble.kind = kind;
+        showBoardState();
+      }
+      // Runs with every check, whether or not the last one was answered.
+      function lookAfterBoard() {
+        if (!boardTrouble.since) return;
+        showBoardState();
+        const failing = Date.now() - boardTrouble.since, loggedOut = boardTrouble.kind === "login";
+        if (!boardTrouble.told && (loggedOut || failing > 60000) && window.qdBoardTrouble) {
+          boardTrouble.told = true;
+          window.qdBoardTrouble(loggedOut ? "You've been logged out of QuickDispatch" : "QuickDispatch isn't updating", "New requests won't show or pop up. Open the board to fix it.");
+        }
+        // The server is answering, so reloading wouldn't help; the next checks will catch up.
+        if (loggedOut || boardTrouble.kind === "server") return;
+        if (failing > (reloadedItself ? 60000 : 30000)) reloadBoard(failing);
+      }
+      // Checks can fail while the page itself still loads, so do what a person would: reload it.
+      async function reloadBoard(failing) {
+        const field = document.activeElement && document.activeElement.matches("input, textarea, select");
+        const open = document.querySelector("#dispatch-filters[open], .modal-backdrop[style*='flex']");
+        if (boardTrouble.reloading || navigator.onLine === false || field || open || selecting() || queueMenu.style.display === "block") return;
+        if (Date.now() - boardTrouble.probed < 10000) return;
+        boardTrouble.probed = Date.now();
+        // With no connection at all, reloading would lose the board, so see if a small picture loads.
+        const reachable = await new Promise((done) => {
+          const picture = new Image();
+          picture.onload = () => done(true); picture.onerror = () => done(false);
+          setTimeout(() => done(false), 8000);
+          picture.src = "{{ url_for('static', filename='icons/favicon-32.png') }}?check=" + Date.now();
+        });
+        // Pictures may be blocked too. After 2 minutes try anyway, if the page can come back by itself.
+        const comesBack = !document.hidden || (navigator.serviceWorker && navigator.serviceWorker.controller);
+        if (!boardTrouble.since || (!reachable && (failing < 120000 || !comesBack))) return;
+        boardTrouble.reloading = true;
+        sessionStorage.setItem(RELOADED, String(window.qdUnread ? window.qdUnread() : 0));
+        window.location.reload();
+      }
+
+      function showBoard(html) {
+        pendingBoard = null;
+        if (html === lastBoardHtml) return;
+        // Rows moving while someone ticks requests to delete could make them tick the wrong one.
+        if (selecting()) { pendingBoard = html; return; }
+        lastBoardHtml = html;
+        hideCellPop();
+        document.getElementById("dispatch-board").innerHTML = html;
+        updateBulkDeleteButton();
+      }
+      function popUpNewRequests(doc) {
+        // A problem with a pop-up mustn't look like a failed check.
+        try { if (window.qdPcAlertData) window.qdPcAlertData(doc); } catch (error) { console.error(error); }
+      }
       // Returns "ok", "skipped" or "error: ..." (the PC pop-ups use this).
       async function refreshDispatchBoard(force) {
-        if (dispatchRefreshBusy || dispatchOverlayOpen()) return "skipped";
+        if (boardCheck.started) {
+          if (Date.now() - boardCheck.started < CHECK_LIMIT) { lookAfterBoard(); return "skipped"; }
+          // No answer came. Forget that check, or every later one would wait for it.
+          boardFailed("network", boardCheck.started);
+          if (boardCheck.abort) boardCheck.abort.abort();
+        }
+        lookAfterBoard();
         // In a background tab, refresh every 15 seconds so the board is current when you look.
         if (document.hidden && force !== true) {
-          if (Date.now() - lastHiddenRefresh < 15000) return "skipped";
+          if (Date.now() - lastHiddenRefresh < 15000) { boardCheck.started = 0; return "skipped"; }
         }
         if (document.hidden) lastHiddenRefresh = Date.now();
-        dispatchRefreshBusy = true;
+        const run = ++boardCheck.run, started = Date.now();
+        const abort = window.AbortController ? new AbortController() : null;
+        boardCheck.started = started; boardCheck.abort = abort;
+        const timer = setTimeout(() => { if (abort) abort.abort(); }, CHECK_LIMIT);
+        let kind = "network";
         try {
-          const response = await fetch(window.location.href, {
-            cache: "no-store",
-            headers: lastBoardEtag ? { "X-Requested-With": "dispatch-refresh", "If-None-Match": lastBoardEtag } : { "X-Requested-With": "dispatch-refresh" }
-          });
-          const status = document.getElementById("dispatch-live-status");
+          const headers = { "X-Requested-With": "dispatch-refresh" };
+          if (lastBoardEtag) headers["If-None-Match"] = lastBoardEtag;
+          const options = { cache: "no-store", headers: headers };
+          if (abort) options.signal = abort.signal;
+          const response = await fetch(window.location.href, options);
+          if (run !== boardCheck.run) return "skipped";
           if (response.status === 304) {
-            if (status) status.textContent = "Live · " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
-            if (window.qdPcAlertData) window.qdPcAlertData(null);
+            boardIsLive();
+            popUpNewRequests(null);
             return "ok";
           }
-          if (!response.ok) return "error: server said " + response.status;
-          lastBoardEtag = response.headers.get("ETag") || "";
+          if (!response.ok) { kind = "server"; throw new Error("server said " + response.status); }
           const html = await response.text();
+          if (run !== boardCheck.run) return "skipped";
           const doc = new DOMParser().parseFromString(html, "text/html");
           const nextBoard = doc.getElementById("dispatch-board");
-          const board = document.getElementById("dispatch-board");
-          if (nextBoard && board && nextBoard.innerHTML !== lastBoardHtml) {
-            lastBoardHtml = nextBoard.innerHTML;
-            hideCellPop();
-            board.innerHTML = nextBoard.innerHTML;
-            updateBulkDeleteButton();
+          if (!nextBoard) {
+            if (response.redirected && new URL(response.url).origin === window.location.origin) kind = "login";
+            throw new Error(kind === "login" ? "logged out" : "the answer wasn't the board");
           }
-          if (status) status.textContent = "Live · " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
-          if (window.qdPcAlertData) window.qdPcAlertData(doc);
+          // Only now: noting it before the whole page arrived would make the server answer
+          // "nothing new" about changes this board never got.
+          lastBoardEtag = response.headers.get("ETag") || "";
+          showBoard(nextBoard.innerHTML);
+          boardIsLive();
+          popUpNewRequests(doc);
           return "ok";
         } catch (error) {
-          const status = document.getElementById("dispatch-live-status");
-          if (status) status.textContent = "Refresh paused";
-          return "error: " + ((error && error.message) || error);
+          if (run !== boardCheck.run) return "skipped";
+          boardFailed(kind, started);
+          return "error: " + (abort && abort.signal.aborted ? "no answer after " + CHECK_LIMIT / 1000 + " seconds" : (error && error.message) || error);
         } finally {
-          dispatchRefreshBusy = false;
+          clearTimeout(timer);
+          if (run === boardCheck.run) boardCheck.started = 0;
         }
       }
       updateBulkDeleteButton();

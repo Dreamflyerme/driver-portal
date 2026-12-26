@@ -1,5 +1,15 @@
 # Change log
 
+## The board can't get stuck any more
+
+- **Fixed "Refresh paused" on work PCs.** Those PCs only let the board check the exact address it was opened with. Yesterday's update changed the address after opening, so every check could be blocked. The board now opens at its full address and never changes it. It still keeps your regions.
+- **A check that gets no answer is given up after 15 seconds.** Before, it blocked every later check and pop-up until someone reloaded the page.
+- **If checks keep failing, the board reloads itself**, after 30 seconds and then once a minute. It waits while you're typing, choosing filters or selecting requests, and when there's no connection at all.
+- **It says so clearly when it isn't updating:** a red bar with the time of the last update, and a pop-up if PC notifications are on. Before, it could still say "Live" when the server had a problem or you'd been logged out.
+- Fixed: if the connection dropped part-way through an update, that request could be missed until something else changed.
+- Pop-ups now arrive while a note, a message or **Select** is open. The board itself waits while you're selecting, so rows don't move as you tick them.
+- The "No connection" page tries again by itself every 20 seconds.
+
 ## The board keeps your regions
 
 - Going to Messages, Notices, Admin or anywhere else and then back to **Dispatch** now shows **the regions you had selected**, instead of going back to everything. That lasts until you change them or log out. Status, depot and search still clear, so a forgotten search can't hide requests.

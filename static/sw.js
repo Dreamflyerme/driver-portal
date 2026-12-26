@@ -5,7 +5,7 @@
 // it was not. The only thing kept on the phone is a small "No connection" page
 // and the app icons, shown when there is no signal.
 
-const CACHE = "quickdispatch-v3";
+const CACHE = "quickdispatch-v4";
 const OFFLINE_URL = "/offline";
 const PRECACHE = [
   OFFLINE_URL,

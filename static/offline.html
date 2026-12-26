@@ -54,5 +54,10 @@
     <p>QuickDispatch can't reach the server. Nothing has been sent. Check your signal, then try again.</p>
     <button type="button" onclick="location.reload()">Try again</button>
   </main>
+  <script>
+    // Come back by itself once there's a connection (a dispatch board may be left open unattended).
+    setTimeout(() => location.reload(), 20000);
+    addEventListener("online", () => location.reload());
+  </script>
 </body>
 </html>
